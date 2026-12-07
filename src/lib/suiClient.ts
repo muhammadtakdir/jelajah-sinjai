@@ -1,5 +1,6 @@
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { isValidSuiAddress } from "@mysten/sui/utils";
+import { sanitizeImageUrl } from "@/lib/moderation";
 
 export const SUI_NETWORK =
 	process.env.NEXT_PUBLIC_SUI_NETWORK === "mainnet" ? "mainnet" : "testnet";
@@ -57,11 +58,12 @@ export async function fetchUserAssetsGrpc(owner: string): Promise<{
 					  "Paspor Jelajah Sinjai"
 					: obj.type.split("::").pop()) ||
 				"Unnamed NFT";
-			const displayImageUrl =
+			const rawImageUrl =
 				(typeof rawJson.image_url === "string" && rawJson.image_url) ||
 				(typeof rawJson.img_url === "string" && rawJson.img_url) ||
 				(typeof rawJson.url === "string" && rawJson.url) ||
 				undefined;
+			const displayImageUrl = sanitizeImageUrl(rawImageUrl) || undefined;
 
 			return {
 				data: {

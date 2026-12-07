@@ -21,7 +21,7 @@ import LeaderboardModal from "@/components/LeaderboardModal";
 import SendReceiveModal from "@/components/SendReceiveModal";
 import AduanSection from "@/components/AduanSection";
 import { ArrowUpRight, ArrowDownLeft } from "lucide-react";
-import { validateContent } from "@/lib/moderation";
+import { sanitizeImageUrl, validateContent, validateImageFile } from "@/lib/moderation";
 import { fetchSuiBalanceGrpc, fetchUserAssetsGrpc } from "@/lib/suiClient";
 
 export default function Home() {
@@ -367,6 +367,16 @@ export default function Home() {
 		const file = e.target.files?.[0];
 		if (!file) return;
 
+		const fileCheck = validateImageFile(file);
+		if (!fileCheck.valid) {
+			alert(fileCheck.reason);
+			return;
+		}
+		if (!user?.jwt) {
+			alert(t.login_first);
+			return;
+		}
+
 		setUploadingCheckIn(true);
 		const reader = new FileReader();
 		reader.onloadend = () => setCheckInPreview(reader.result as string);
@@ -376,11 +386,19 @@ export default function Home() {
 		formData.append("foto", file);
 
 		try {
-			const res = await fetch(API_ENDPOINTS.UPLOAD, { method: "POST", body: formData });
+			const res = await fetch(API_ENDPOINTS.UPLOAD, {
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${user.jwt}`,
+				},
+				body: formData,
+			});
 			const data = await res.json();
+			if (!res.ok) throw new Error(data.error || "Upload failed");
 			if (data.url) setCheckInForm(prev => ({ ...prev, foto: data.url }));
-		} catch (error) {
-			alert(t.checkin_error);
+		} catch (error: any) {
+			setCheckInPreview("");
+			alert(error?.message || t.checkin_error);
 		} finally {
 			setUploadingCheckIn(false);
 		}
@@ -1529,7 +1547,7 @@ export default function Home() {
 						<div className="flex flex-col items-center pt-4">
 							<div className="relative mb-4">
 								<div className="h-24 w-24 rounded-full border-4 border-white shadow-xl overflow-hidden">
-									<img src={user?.picture} alt={user?.name} className="h-full w-full object-cover" />
+									<img src={user?.picture} alt={user?.name} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
 								</div>
 								{isAdmin && (
 									<div className="absolute bottom-0 right-0 bg-red-600 text-white p-1.5 rounded-full shadow-lg" title="Admin">
@@ -1846,7 +1864,7 @@ export default function Home() {
 												{userAssets?.nfts?.map((nft: any, idx: number) => (
 													<div key={idx} className="bg-gray-50 p-2 rounded-lg border border-gray-100 text-center">
 														{nft.data?.display?.data?.image_url ? (
-															<img src={nft.data.display.data.image_url} className="w-8 h-8 mx-auto rounded mb-1 object-cover" />
+															<img src={nft.data.display.data.image_url} alt={nft.data?.display?.data?.name || "NFT"} referrerPolicy="no-referrer" className="w-8 h-8 mx-auto rounded mb-1 object-cover" />
 														) : (
 															<ImageIcon size={16} className="mx-auto mb-1 text-gray-300" />
 														)}
@@ -1988,11 +2006,9 @@ export default function Home() {
 				>
 					<div className="relative max-w-full max-h-full">
 						<img 
-							src={viewPhotoUrl?.startsWith("/uploads/") 
-								? `${process.env.NEXT_PUBLIC_API_BASE_URL?.replace("/api", "") || "https://db.sinjaikab.go.id/wisata"}${viewPhotoUrl}`
-								: viewPhotoUrl || ""
-							} 
+							src={sanitizeImageUrl(viewPhotoUrl) || ""} 
 							alt="Preview Full" 
+							referrerPolicy="no-referrer"
 							className="max-w-full max-h-[90vh] object-contain rounded-xl" 
 						/>
 						<button 

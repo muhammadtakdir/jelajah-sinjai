@@ -176,6 +176,7 @@ export default function Navbar({ onLogout }: NavbarProps) {
 								<img 
 									src={user.picture} 
 									alt={user.name} 
+									referrerPolicy="no-referrer"
 									className="h-full w-full object-cover"
 								/>
 							</div>

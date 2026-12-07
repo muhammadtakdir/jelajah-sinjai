@@ -113,10 +113,9 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 		const suiAddr = kp.toSuiAddress();
 		const userSub = userInfo.userId || userInfo.email || "";
 
-		console.log("[Web3Auth] User Details (Use this 'sub' for ADMIN_GOOGLE_SUBS):", {
-			email: userInfo.email,
-			sub: userSub,
-		});
+		if (process.env.NODE_ENV === "development") {
+			console.log("[Web3Auth] User initialized:", { sub: userSub });
+		}
 
 		const newUser: GoogleUser = {
 			sub: userSub,

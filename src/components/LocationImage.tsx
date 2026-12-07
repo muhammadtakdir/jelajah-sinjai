@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { MapPin } from "lucide-react";
+import { sanitizeImageUrl } from "@/lib/moderation";
 
 interface LocationImageProps {
 	src?: string;
@@ -12,12 +13,7 @@ interface LocationImageProps {
 export default function LocationImage({ src, alt, className }: LocationImageProps) {
 	const [error, setError] = useState(false);
 
-	// Fix relative paths for uploads
-	let finalSrc = src;
-	if (src && src.startsWith("/uploads/")) {
-		const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace("/api", "") || "https://db.sinjaikab.go.id/wisata";
-		finalSrc = `${baseUrl}${src}`;
-	}
+	const finalSrc = sanitizeImageUrl(src);
 
 	if (!finalSrc || error) {
 		return (
@@ -34,6 +30,7 @@ export default function LocationImage({ src, alt, className }: LocationImageProp
 			alt={alt} 
 			className={className} 
 			loading="lazy"
+			referrerPolicy="no-referrer"
 			onError={() => {
 				console.error("Failed to load image:", finalSrc);
 				setError(true);

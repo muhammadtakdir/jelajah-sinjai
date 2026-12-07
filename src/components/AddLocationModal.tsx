@@ -8,7 +8,7 @@ import { useGoogleUser } from "@/hooks/useGoogleUser";
 import { useCategories } from "@/hooks/useCategories";
 import { Camera, X, Loader2, MapPin, Plus } from "lucide-react";
 import { Lokasi } from "@/lib/types";
-import { validateContent } from "@/lib/moderation";
+import { validateContent, validateImageFile } from "@/lib/moderation";
 import { useLanguage } from "@/lib/LanguageContext";
 import LocationImage from "./LocationImage";
 
@@ -177,6 +177,16 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 		const file = e.target.files?.[0];
 		if (!file) return;
 
+		const fileCheck = validateImageFile(file);
+		if (!fileCheck.valid) {
+			alert(fileCheck.reason);
+			return;
+		}
+		if (!user?.jwt) {
+			alert(t.login_first);
+			return;
+		}
+
 		if (!isGallery) {
 			setUploading(true);
 			const reader = new FileReader();
@@ -192,9 +202,13 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 		try {
 			const res = await fetch(API_ENDPOINTS.UPLOAD, {
 				method: "POST",
+				headers: {
+					Authorization: `Bearer ${user.jwt}`,
+				},
 				body: uploadData,
 			});
 			const data = await res.json();
+			if (!res.ok) throw new Error(data.error || "Upload failed");
 			if (data.url) {
 				if (isGallery) {
 					setFormData(prev => ({ ...prev, galeri: [...prev.galeri, data.url] }));
@@ -202,8 +216,9 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 					setFormData(prev => ({ ...prev, foto: data.url }));
 				}
 			}
-		} catch (error) {
-			alert(t.checkin_error);
+		} catch (error: any) {
+			if (!isGallery) setPreview("");
+			alert(error?.message || t.checkin_error);
 		} finally {
 			setUploading(false);
 			setUploadingGallery(false);

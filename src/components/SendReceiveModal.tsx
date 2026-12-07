@@ -97,7 +97,6 @@ export default function SendReceiveModal({ isOpen, onClose, mode }: SendReceiveM
 			// 4. Sign sponsored transaction bytes with wallet keypair
 			const txBytes = fromBase64(sponsoredTxBytes);
 			const signedTx = await walletKeypair.signTransaction(txBytes);
-			console.log("[DEBUG] User Signature Object:", signedTx);
 			const userSignature = signedTx.signature;
 			if (!userSignature) throw new Error(t.error_send);
 

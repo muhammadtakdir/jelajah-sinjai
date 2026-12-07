@@ -1,5 +1,69 @@
 // src/lib/moderation.ts
 
+export const ALLOWED_IMAGE_TYPES = [
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+] as const;
+
+export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+
+export function validateImageFile(file: File): { valid: boolean; reason?: string } {
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type as (typeof ALLOWED_IMAGE_TYPES)[number])) {
+        return { valid: false, reason: "Format file harus JPG, PNG, WEBP, atau GIF." };
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+        return { valid: false, reason: "Ukuran foto maksimal 8 MB." };
+    }
+    return { valid: true };
+}
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+    const h = hostname.toLowerCase();
+    return (
+        h === "localhost" ||
+        h === "127.0.0.1" ||
+        h === "::1" ||
+        h.startsWith("10.") ||
+        h.startsWith("192.168.") ||
+        h.startsWith("169.254.") ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+    );
+}
+
+export function sanitizeImageUrl(src?: string | null, allowDataImage = false): string | null {
+    if (!src || typeof src !== "string") return null;
+    const trimmed = src.trim();
+    if (!trimmed) return null;
+
+    if (trimmed.startsWith("/uploads/")) {
+        if (!/^\/uploads\/[a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp|gif)$/i.test(trimmed) || trimmed.includes("..")) {
+            return null;
+        }
+        const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace("/api", "") || "https://db.sinjaikab.go.id/wisata";
+        return `${baseUrl}${trimmed}`;
+    }
+
+    if (allowDataImage && /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(trimmed)) {
+        return trimmed;
+    }
+
+    try {
+        const candidate = trimmed.startsWith("ipfs://")
+            ? `https://ipfs.io/ipfs/${trimmed.slice(7)}`
+            : trimmed;
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== "https:" || isPrivateOrLocalHost(parsed.hostname)) {
+            return null;
+        }
+        return parsed.toString();
+    } catch {
+        return null;
+    }
+}
+
 const BAD_WORDS = [
     "anjing", "babi", "bangsat", "tolol", "goblok", "idiot", "kontol", "memek", "porn", "sex", "judi", "slot", "gacor", 
     "casino", "penipu", "fuck", "shit", "asshole"

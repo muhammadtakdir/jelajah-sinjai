@@ -20,17 +20,10 @@ import { ADUAN_CATEGORIES, Aduan } from "@/lib/types";
 import { useGoogleUser } from "@/hooks/useGoogleUser";
 import { useAdmin } from "@/hooks/useAdmin";
 import { useLanguage } from "@/lib/LanguageContext";
-import { validateContent } from "@/lib/moderation";
+import { sanitizeImageUrl, validateContent, validateImageFile } from "@/lib/moderation";
 
 function resolveUploadUrl(src?: string | null) {
-	if (!src) return null;
-	if (src.startsWith("/uploads/")) {
-		const baseUrl =
-			process.env.NEXT_PUBLIC_API_BASE_URL?.replace("/api", "") ||
-			"https://db.sinjaikab.go.id/wisata";
-		return `${baseUrl}${src}`;
-	}
-	return src;
+	return sanitizeImageUrl(src);
 }
 
 const CATEGORY_BADGE_STYLE: Record<string, string> = {
@@ -198,6 +191,16 @@ export default function AduanSection() {
 		const file = e.target.files?.[0];
 		if (!file) return;
 
+		const fileCheck = validateImageFile(file);
+		if (!fileCheck.valid) {
+			alert(fileCheck.reason);
+			return;
+		}
+		if (!user?.jwt) {
+			alert(t.aduan_login_create);
+			return;
+		}
+
 		setUploadingFoto(true);
 		const reader = new FileReader();
 		reader.onloadend = () => setFotoPreview(reader.result as string);
@@ -209,14 +212,17 @@ export default function AduanSection() {
 		try {
 			const res = await fetch(API_ENDPOINTS.UPLOAD, {
 				method: "POST",
+				headers: {
+					Authorization: `Bearer ${user.jwt}`,
+				},
 				body: uploadData,
 			});
-			if (!res.ok) throw new Error("Upload failed");
 			const data = await res.json();
+			if (!res.ok) throw new Error(data.error || "Upload failed");
 			setFotoUrl(data.url);
-		} catch (err) {
+		} catch (err: any) {
 			console.error("Upload photo error:", err);
-			alert("Gagal mengunggah foto.");
+			alert(err?.message || "Gagal mengunggah foto.");
 			setFotoPreview("");
 			setFotoUrl("");
 		} finally {
@@ -397,6 +403,7 @@ export default function AduanSection() {
 												alt={aduan.kategori}
 												className="w-full max-h-80 object-cover group-hover:scale-[1.01] transition-transform"
 												loading="lazy"
+												referrerPolicy="no-referrer"
 											/>
 										</div>
 									)}
@@ -638,6 +645,7 @@ export default function AduanSection() {
 						src={lightboxUrl}
 						alt="Foto Aduan"
 						className="max-w-full max-h-[85vh] object-contain rounded-xl"
+						referrerPolicy="no-referrer"
 					/>
 				</div>
 			)}

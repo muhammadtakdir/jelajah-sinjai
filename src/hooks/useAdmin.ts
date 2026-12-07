@@ -14,7 +14,7 @@ export function useAdmin() {
 			.split(",")
 			.map(email => email.trim().toLowerCase());
 		
-		return adminEmails.includes(user.email.toLowerCase());
+		return adminEmails.includes((user.email || "").toLowerCase());
 	}, [isAuthenticated, user]);
 
 	return {
