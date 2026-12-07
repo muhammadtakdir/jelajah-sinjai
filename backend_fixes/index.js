@@ -850,4 +850,172 @@ app.patch('/api/admin/claims/:id', authenticateJWT, adminOnly, async (req, res) 
   res.json(claim);
 });
 
+// ==========================================
+// ENDPOINTS: ADUAN MASYARAKAT
+// ==========================================
+const ADUAN_CATEGORIES = [
+  "Layanan Publik",
+  "Sarana/Prasarana Umum",
+  "Kebersihan/Lingkungan",
+  "Kejadian"
+];
+
+app.get('/api/aduan', async (req, res) => {
+  try {
+    const { kategori } = req.query;
+    const where = { isHidden: false };
+    if (kategori && kategori !== 'Semua') {
+      where.kategori = kategori;
+    }
+
+    const aduanList = await prisma.aduan.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        user: { select: { id: true, nama: true, suiAddress: true } },
+        comments: {
+          where: { isHidden: false },
+          orderBy: { createdAt: 'asc' },
+          include: { user: { select: { id: true, nama: true } } }
+        }
+      }
+    });
+    res.json(aduanList);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/aduan', authenticateJWT, async (req, res) => {
+  try {
+    const { kategori, isi, foto } = req.body;
+    if (!isi || !String(isi).trim()) {
+      return res.status(400).json({ error: "Isi aduan wajib diisi" });
+    }
+    if (!kategori || !ADUAN_CATEGORIES.includes(kategori)) {
+      return res.status(400).json({ error: "Kategori aduan tidak valid" });
+    }
+
+    const aduan = await prisma.aduan.create({
+      data: {
+        userId: req.user.id,
+        kategori,
+        isi: String(isi).trim(),
+        foto: foto || null
+      },
+      include: {
+        user: { select: { id: true, nama: true, suiAddress: true } },
+        comments: { include: { user: { select: { id: true, nama: true } } } }
+      }
+    });
+
+    await logActivity(req.user.id, "add_aduan", {
+      id: aduan.id,
+      kategori,
+      isi: aduan.isi.slice(0, 80)
+    });
+
+    res.status(201).json(aduan);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/aduan/:id/comment', authenticateJWT, async (req, res) => {
+  try {
+    const aduanId = parseInt(req.params.id);
+    const { text } = req.body;
+    if (isNaN(aduanId)) {
+      return res.status(400).json({ error: "ID aduan tidak valid" });
+    }
+    if (!text || !String(text).trim()) {
+      return res.status(400).json({ error: "Komentar tidak boleh kosong" });
+    }
+
+    const target = await prisma.aduan.findUnique({ where: { id: aduanId } });
+    if (!target || target.isHidden) {
+      return res.status(404).json({ error: "Aduan tidak ditemukan" });
+    }
+
+    const comment = await prisma.aduanComment.create({
+      data: {
+        aduanId,
+        userId: req.user.id,
+        text: String(text).trim()
+      },
+      include: { user: { select: { id: true, nama: true } } }
+    });
+
+    await logActivity(req.user.id, "aduan_comment", { aduanId });
+    res.status(201).json(comment);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/aduan/:id/status', authenticateJWT, adminOnly, async (req, res) => {
+  try {
+    const aduanId = parseInt(req.params.id);
+    const { status } = req.body;
+    if (!['baru', 'diproses', 'selesai'].includes(status)) {
+      return res.status(400).json({ error: "Status aduan tidak valid" });
+    }
+
+    const updated = await prisma.aduan.update({
+      where: { id: aduanId },
+      data: { status }
+    });
+
+    await logActivity(req.user.id, "aduan_status", {
+      id: aduanId,
+      status,
+      adminName: req.user.nama || "Admin",
+      adminWallet: req.user.suiAddress
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/aduan/:id/hide', authenticateJWT, adminOnly, async (req, res) => {
+  try {
+    const aduanId = parseInt(req.params.id);
+    const updated = await prisma.aduan.update({
+      where: { id: aduanId },
+      data: { isHidden: Boolean(req.body.isHidden) }
+    });
+
+    await logActivity(req.user.id, "moderation_aduan", {
+      id: aduanId,
+      isHidden: Boolean(req.body.isHidden),
+      adminName: req.user.nama || "Admin",
+      adminWallet: req.user.suiAddress
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/aduan/comment/:id/hide', authenticateJWT, adminOnly, async (req, res) => {
+  try {
+    const commentId = parseInt(req.params.id);
+    const updated = await prisma.aduanComment.update({
+      where: { id: commentId },
+      data: { isHidden: Boolean(req.body.isHidden) }
+    });
+
+    await logActivity(req.user.id, "moderation_aduan_comment", {
+      id: commentId,
+      isHidden: Boolean(req.body.isHidden),
+      adminName: req.user.nama || "Admin",
+      adminWallet: req.user.suiAddress
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.listen(PORT, () => console.log(`Backend running on port ${PORT}`));

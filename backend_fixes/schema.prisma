@@ -6,7 +6,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
+//  url      = env("DATABASE_URL")
 }
 
 model User {
@@ -31,6 +31,10 @@ model User {
 
   // AKTIVITAS
   activities     ActivityLog[]
+
+  // ADUAN MASYARAKAT
+  aduan          Aduan[]
+  aduanComments  AduanComment[]
 }
 
 model ActivityLog {
@@ -146,4 +150,30 @@ model ClaimRequest {
   
   user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   lokasi    LokasiWisata @relation(fields: [lokasiId], references: [id], onDelete: Cascade)
+}
+
+model Aduan {
+  id          Int            @id @default(autoincrement())
+  userId      Int
+  kategori    String         // Layanan Publik, Sarana/Prasarana Umum, Kebersihan/Lingkungan, Kejadian
+  isi         String
+  foto        String?
+  status      String         @default("baru") // baru, diproses, selesai
+  isHidden    Boolean        @default(false)
+  createdAt   DateTime       @default(now())
+
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comments    AduanComment[]
+}
+
+model AduanComment {
+  id          Int            @id @default(autoincrement())
+  aduanId     Int
+  userId      Int
+  text        String
+  isHidden    Boolean        @default(false)
+  createdAt   DateTime       @default(now())
+
+  aduan       Aduan          @relation(fields: [aduanId], references: [id], onDelete: Cascade)
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

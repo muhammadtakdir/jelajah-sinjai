@@ -24,3 +24,42 @@ export interface CheckInPayload {
 	fotoUser?: string;
 	komentar?: string;
 }
+
+export const ADUAN_CATEGORIES = [
+	"Layanan Publik",
+	"Sarana/Prasarana Umum",
+	"Kebersihan/Lingkungan",
+	"Kejadian",
+] as const;
+
+export type AduanCategory = (typeof ADUAN_CATEGORIES)[number];
+
+export interface AduanComment {
+	id: number;
+	aduanId: number;
+	userId: number;
+	text: string;
+	isHidden?: boolean;
+	createdAt: string;
+	user?: {
+		id: number;
+		nama?: string | null;
+	};
+}
+
+export interface Aduan {
+	id: number;
+	userId: number;
+	kategori: string;
+	isi: string;
+	foto?: string | null;
+	status: "baru" | "diproses" | "selesai" | string;
+	isHidden?: boolean;
+	createdAt: string;
+	user?: {
+		id: number;
+		nama?: string | null;
+		suiAddress?: string | null;
+	};
+	comments?: AduanComment[];
+}

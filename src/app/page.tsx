@@ -19,6 +19,7 @@ import LocationImage from "@/components/LocationImage";
 import DescriptionWithLinks from "@/components/DescriptionWithLinks";
 import LeaderboardModal from "@/components/LeaderboardModal";
 import SendReceiveModal from "@/components/SendReceiveModal";
+import AduanSection from "@/components/AduanSection";
 import { ArrowUpRight, ArrowDownLeft } from "lucide-react";
 import { validateContent } from "@/lib/moderation";
 import { fetchSuiBalanceGrpc, fetchUserAssetsGrpc } from "@/lib/suiClient";
@@ -593,6 +594,8 @@ export default function Home() {
 			case "checkin": return <div className="p-2 bg-purple-100 text-purple-600 rounded-lg"><MapPin size={16} /></div>;
 			case "tx_blockchain": return <div className="p-2 bg-orange-100 text-orange-600 rounded-lg"><Wallet size={16} /></div>;
 			case "comment": return <div className="p-2 bg-indigo-100 text-indigo-600 rounded-lg"><MessageCircle size={16} /></div>;
+			case "add_aduan": return <div className="p-2 bg-rose-100 text-rose-600 rounded-lg"><Megaphone size={16} /></div>;
+			case "aduan_comment": return <div className="p-2 bg-indigo-100 text-indigo-600 rounded-lg"><MessageCircle size={16} /></div>;
 			case "like_location": return <div className="p-2 bg-red-100 text-red-600 rounded-lg"><Heart size={16} /></div>;
 			case "update_address": return <div className="p-2 bg-yellow-100 text-yellow-600 rounded-lg"><User size={16} /></div>;
 			default: return <div className="p-2 bg-slate-100 text-slate-600 rounded-lg"><Clock size={16} /></div>;
@@ -609,6 +612,8 @@ export default function Home() {
 			case "tx_send": return t.type_tx_send;
 			case "tx_receive": return t.type_tx_receive;
 			case "comment": return t.type_comment;
+			case "add_aduan": return t.type_add_aduan;
+			case "aduan_comment": return t.type_aduan_comment;
 			case "like_location": return t.type_like;
 			case "update_address": return t.type_update_address;
 			case "claim_request": return t.type_claim;
@@ -629,6 +634,8 @@ export default function Home() {
 						<DynamicMap onCheckIn={(id, lat, lng) => handleCheckIn(id, lat, lng)} />
 					</div>
 				);
+			case "aduan":
+				return <AduanSection />;
 			case "history":
 				if (!isAuthenticated) {
 					return (
