@@ -1,4 +1,5 @@
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "https://db.sinjaikab.go.id/wisata/api";
+const SUI_NETWORK = process.env.NEXT_PUBLIC_SUI_NETWORK === "mainnet" ? "mainnet" : "testnet";
 
 export const API_ENDPOINTS = {
 	LOKASI: `${API_BASE_URL}/lokasi`,
@@ -27,5 +28,5 @@ export const API_ENDPOINTS = {
 	ADMIN_CLAIM_UPDATE: (id: number) => `${API_BASE_URL}/admin/claims/${id}`,
 	SPONSOR: `${API_BASE_URL}/sponsor`,
 	TX_RECORD: `${API_BASE_URL}/tx/record`,
-	SUI_EXPLORER: (digest: string) => `https://suiexplorer.com/txblock/${digest}?network=testnet`,
+	SUI_EXPLORER: (digest: string) => `https://suiscan.xyz/${SUI_NETWORK}/tx/${digest}`,
 };

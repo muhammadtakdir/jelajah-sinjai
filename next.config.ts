@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import path from "path";
 const withPWA = require('next-pwa')({
   dest: 'public',
   disable: process.env.NODE_ENV === 'development',
@@ -19,6 +20,17 @@ const nextConfig: NextConfig = {
         ],
       },
     ];
+  },
+  webpack: (config) => {
+    // Work around upstream typo in @scure/bip39@2.0.1 package.json exports ("traditional-chinesejss")
+    config.resolve.alias = {
+      ...(config.resolve.alias || {}),
+      "@scure/bip39/wordlists/traditional-chinese.js": path.join(
+        path.dirname(require.resolve("@scure/bip39")),
+        "wordlists/traditional-chinese.js"
+      ),
+    };
+    return config;
   },
 };
 

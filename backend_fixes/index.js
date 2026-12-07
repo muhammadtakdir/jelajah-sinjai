@@ -10,14 +10,22 @@ const jwt = require('jsonwebtoken');
 const jwksClient = require('jwks-rsa');
 
 // ==========================================
-// SUI SDK SETUP (MODERN V1.x)
+// SUI SDK SETUP (SUI gRPC v2)
 // ==========================================
-const { SuiClient } = require('@mysten/sui/client');
+const { SuiGrpcClient } = require('@mysten/sui/grpc');
 const { Ed25519Keypair } = require('@mysten/sui/keypairs/ed25519');
 const { Transaction } = require('@mysten/sui/transactions');
 
-const SUI_RPC_URL = process.env.SUI_RPC_URL || "https://fullnode.testnet.sui.io:443";
-const suiClient = new SuiClient({ url: SUI_RPC_URL });
+const SUI_NETWORK = process.env.SUI_NETWORK || "testnet";
+const SUI_RPC_URL =
+  process.env.SUI_RPC_URL ||
+  (SUI_NETWORK === "mainnet"
+    ? "https://fullnode.mainnet.sui.io:443"
+    : "https://fullnode.testnet.sui.io:443");
+const suiClient = new SuiGrpcClient({
+  network: SUI_NETWORK,
+  baseUrl: SUI_RPC_URL,
+});
 
 let adminKeypair = null;
 if (process.env.ADMIN_SECRET_KEY) {
@@ -49,13 +57,20 @@ async function mintPassport(userId, name, recipientAddress) {
     const result = await suiClient.signAndExecuteTransaction({
       signer: adminKeypair,
       transaction: tx,
-      options: { showEffects: true }
+      include: { effects: true }
     });
 
-    if (result.effects && result.effects.status.status === 'success') {
-      const created = result.effects.created || [];
-      const passportObj = created.find(obj => obj.owner.AddressOwner === recipientAddress || typeof obj.owner === 'object');
-      const passportId = passportObj ? passportObj.reference.objectId : null;
+    const executedTx = result.$kind === 'Transaction' ? result.Transaction : null;
+    if (executedTx && executedTx.status?.success && executedTx.effects) {
+      const changedObjects = executedTx.effects.changedObjects || [];
+      const passportObj =
+        changedObjects.find(
+          (obj) =>
+            obj.idOperation === 'Created' &&
+            obj.outputOwner?.$kind === 'AddressOwner' &&
+            obj.outputOwner.AddressOwner.toLowerCase() === recipientAddress.toLowerCase()
+        ) || changedObjects.find((obj) => obj.idOperation === 'Created');
+      const passportId = passportObj ? passportObj.objectId : null;
       
       if (passportId) {
         await prisma.user.update({
@@ -92,11 +107,12 @@ async function addStampToPassport(passportId, locationId, locationName) {
     const result = await suiClient.signAndExecuteTransaction({
       signer: adminKeypair,
       transaction: tx,
-      options: { showEffects: true }
+      include: { effects: true }
     });
 
-    console.log(`[PASSPORT] Stamp result: ${result.effects.status.status}`);
-    return result.effects.status.status === 'success';
+    const isSuccess = result.$kind === 'Transaction' && Boolean(result.Transaction?.status?.success);
+    console.log(`[PASSPORT] Stamp result: ${isSuccess ? 'success' : 'failed'}`);
+    return isSuccess;
   } catch (err) {
     console.error("[PASSPORT] Stamp error:", err.message);
     return false;
@@ -159,12 +175,12 @@ const authenticateJWT = async (req, res, next) => {
       return res.status(403).json({ error: "Token tidak valid: " + err.message });
     }
     
-    // Masked log for security
-    console.log(`[AUTH] Valid token for: ${decoded.email || sub}`);
-
     // User identifier from Web3Auth (can be sub or email or verifierId)
     // Priority: sub (usually numeric or stable ID) > verifierId > email
     const sub = decoded.sub || decoded.verifierId || decoded.email;
+
+    // Masked log for security
+    console.log(`[AUTH] Valid token for: ${decoded.email || sub}`);
 
     try {
       req.googleUser = {
@@ -720,6 +736,10 @@ app.post('/api/notifications', authenticateJWT, adminOnly, async (req, res) => {
 });
 
 app.post('/api/sponsor', authenticateJWT, async (req, res) => {
+  if (!adminKeypair) {
+    return res.status(503).json({ error: "Sponsor wallet belum dikonfigurasi di server" });
+  }
+
   const { recipient, amount, assetType, objectId } = req.body;
   const senderAddress = req.user.suiAddress;
   
@@ -731,31 +751,55 @@ app.post('/api/sponsor', authenticateJWT, async (req, res) => {
     tx.setGasOwner(adminKeypair.toSuiAddress());
     tx.setGasBudget(10000000);
 
-        if (assetType === 'sui') {
-          const amountInMist = BigInt(Math.floor(parseFloat(amount) * 1_000_000_000));
-          // Fetch user's coins to use for transfer
-          const coins = await suiClient.getCoins({ owner: senderAddress });
-          
-          // Filter coins that have enough balance or sum them up
-          const suitableCoin = coins.data.find(c => BigInt(c.balance) >= amountInMist);
-          
-          if (suitableCoin) {
-            const [coin] = tx.splitCoins(tx.object(suitableCoin.coinObjectId), [tx.pure.u64(amountInMist)]);
-            tx.transferObjects([coin], tx.pure.address(recipient));
-          } else {
-            // If no single coin is enough, we need to merge or return error
-            // For simplicity and safety, we require at least one coin to be sufficient 
-            // to avoid accidentally touching tx.gas (which is the sponsor's money)
-            if (coins.data.length === 0) {
-              return res.status(400).json({ error: "error_insufficient_sui" });
-            }
-            return res.status(400).json({ error: "error_insufficient_coin" });
-          }
-        } else if (assetType === 'token') {
-          const amountInMist = BigInt(Math.floor(parseFloat(amount) * 1_000_000_000)); 
-          const [coin] = tx.splitCoins(tx.object(objectId), [tx.pure.u64(amountInMist)]);
-          tx.transferObjects([coin], tx.pure.address(recipient));
-        } else if (assetType === 'nft') {
+    if (assetType === 'sui') {
+      const amountInMist = BigInt(Math.floor(parseFloat(amount) * 1_000_000_000));
+      // Fetch user's SUI coins via Sui gRPC (listCoins defaults to 0x2::sui::SUI)
+      const coinsRes = await suiClient.listCoins({ owner: senderAddress });
+      const userCoins = coinsRes.objects || [];
+
+      const suitableCoin = userCoins.find(c => BigInt(c.balance) >= amountInMist);
+      if (suitableCoin) {
+        const [coin] = tx.splitCoins(tx.object(suitableCoin.objectId), [tx.pure.u64(amountInMist)]);
+        tx.transferObjects([coin], tx.pure.address(recipient));
+      } else {
+        if (userCoins.length === 0) {
+          return res.status(400).json({ error: "error_insufficient_sui" });
+        }
+        const totalBalance = userCoins.reduce((sum, c) => sum + BigInt(c.balance), 0n);
+        if (totalBalance < amountInMist) {
+          return res.status(400).json({ error: "error_insufficient_coin" });
+        }
+        // Merge user's own SUI coins first (never touching tx.gas which belongs to sponsor)
+        const primaryCoin = tx.object(userCoins[0].objectId);
+        if (userCoins.length > 1) {
+          tx.mergeCoins(primaryCoin, userCoins.slice(1).map(c => tx.object(c.objectId)));
+        }
+        const [coin] = tx.splitCoins(primaryCoin, [tx.pure.u64(amountInMist)]);
+        tx.transferObjects([coin], tx.pure.address(recipient));
+      }
+    } else if (assetType === 'token') {
+      const amountInMist = BigInt(Math.floor(parseFloat(amount) * 1_000_000_000));
+      if (typeof objectId === 'string' && objectId.includes('::')) {
+        const tokenCoinsRes = await suiClient.listCoins({ owner: senderAddress, coinType: objectId });
+        const tokenCoins = tokenCoinsRes.objects || [];
+        if (tokenCoins.length === 0) {
+          return res.status(400).json({ error: "error_insufficient_coin" });
+        }
+        const totalTokenBalance = tokenCoins.reduce((sum, c) => sum + BigInt(c.balance), 0n);
+        if (totalTokenBalance < amountInMist) {
+          return res.status(400).json({ error: "error_insufficient_coin" });
+        }
+        const primaryTokenCoin = tx.object(tokenCoins[0].objectId);
+        if (tokenCoins.length > 1) {
+          tx.mergeCoins(primaryTokenCoin, tokenCoins.slice(1).map(c => tx.object(c.objectId)));
+        }
+        const [coin] = tx.splitCoins(primaryTokenCoin, [tx.pure.u64(amountInMist)]);
+        tx.transferObjects([coin], tx.pure.address(recipient));
+      } else {
+        const [coin] = tx.splitCoins(tx.object(objectId), [tx.pure.u64(amountInMist)]);
+        tx.transferObjects([coin], tx.pure.address(recipient));
+      }
+    } else if (assetType === 'nft') {
       tx.transferObjects([tx.object(objectId)], tx.pure.address(recipient));
     }
 

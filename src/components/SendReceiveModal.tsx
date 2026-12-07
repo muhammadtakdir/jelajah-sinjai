@@ -5,8 +5,8 @@ import QRCode from "react-qr-code";
 import { Scanner } from "@yudiel/react-qr-scanner";
 import { X, Copy, Check, ArrowUpRight, ArrowDownLeft, Scan, Loader2, Coins, Wallet as WalletIcon, Image as ImageIcon } from "lucide-react";
 import { useGoogleUser } from "@/hooks/useGoogleUser";
-import { Transaction } from "@mysten/sui/transactions";
-import { useSuiClient } from "@mysten/dapp-kit";
+import { fromBase64 } from "@mysten/sui/utils";
+import { suiGrpcClient } from "@/lib/suiClient";
 import { API_ENDPOINTS } from "@/lib/api";
 import { useQueryClient } from "@tanstack/react-query";
 import { Language } from "@/lib/translations";
@@ -23,7 +23,6 @@ type AssetType = "sui" | "token" | "nft";
 export default function SendReceiveModal({ isOpen, onClose, mode }: SendReceiveModalProps) {
 	const { t, lang } = useLanguage();
 	const { user, walletKeypair } = useGoogleUser();
-	const suiClient = useSuiClient();
 	const queryClient = useQueryClient();
 	const [activeTab, setActiveTab] = useState<"send" | "receive">(mode);
 	const [assetType, setAssetType] = useState<AssetType>("sui");
@@ -95,22 +94,30 @@ export default function SendReceiveModal({ isOpen, onClose, mode }: SendReceiveM
 
 			const { sponsoredTxBytes, sponsorSignature } = await sponsorRes.json();
 
-			// 4. Sign transaction with wallet keypair
-			const txToSign = Transaction.from(sponsoredTxBytes);
-			const signedTx = await txToSign.sign({ client: suiClient, signer: walletKeypair });
+			// 4. Sign sponsored transaction bytes with wallet keypair
+			const txBytes = fromBase64(sponsoredTxBytes);
+			const signedTx = await walletKeypair.signTransaction(txBytes);
 			console.log("[DEBUG] User Signature Object:", signedTx);
 			const userSignature = signedTx.signature;
 			if (!userSignature) throw new Error(t.error_send);
 
-			// 5. Execute transaction with both signatures
-			console.log("Mengeksekusi transaksi dengan signature:", userSignature);
-			const response = await suiClient.executeTransactionBlock({
-				transactionBlock: sponsoredTxBytes,
-				signature: [userSignature, sponsorSignature],
-				options: { showEffects: true, showObjectChanges: true }
+			// 5. Execute transaction via Sui gRPC with both signatures
+			console.log("Mengeksekusi transaksi via Sui gRPC...");
+			const execResult = await suiGrpcClient.executeTransaction({
+				transaction: txBytes,
+				signatures: [userSignature, sponsorSignature],
+				include: { effects: true },
 			});
 
-			console.log("Transaction Success:", response);
+			if (execResult.$kind === "FailedTransaction") {
+				const errMsg =
+					execResult.FailedTransaction.status.error?.message ||
+					"Transaction execution failed";
+				throw new Error(errMsg);
+			}
+
+			const txDigest = execResult.Transaction.digest;
+			console.log("Transaction Success:", execResult.Transaction);
 
 			// 6. Record to backend for history
 			try {
@@ -121,7 +128,7 @@ export default function SendReceiveModal({ isOpen, onClose, mode }: SendReceiveM
 						"Authorization": `Bearer ${user.jwt}`
 					},
 					body: JSON.stringify({
-						digest: response.digest,
+						digest: txDigest,
 						assetType,
 						amount,
 						recipient,
@@ -132,7 +139,7 @@ export default function SendReceiveModal({ isOpen, onClose, mode }: SendReceiveM
 				console.error("Failed to record tx to backend:", e);
 			}
 
-			alert(`✅ ${t.success_send} ${assetType.toUpperCase()}!\nDigest: ${response.digest}`);
+			alert(`✅ ${t.success_send} ${assetType.toUpperCase()}!\nDigest: ${txDigest}`);
 			
 			// Small delay for blockchain to reflect state
 			setTimeout(() => {

@@ -26,10 +26,11 @@ Jelajah Sinjai adalah aplikasi pariwisata modern berbasis Web3 untuk Kabupaten S
 
 ## 🛠️ Tech Stack
 
-- **Frontend:** Next.js 16+, Tailwind CSS 4.0, TanStack Query v5.
-- **Web3:** @web3auth/no-modal (Identity), @mysten/sui (SDK).
+- **Frontend:** Next.js 16 (Webpack), React 19, Tailwind CSS 4.0, TanStack Query v5.
+- **Web3:** `@web3auth/modal` v11 (`11.x`), `@mysten/sui` v2 (`SuiGrpcClient` via Sui gRPC, menggantikan public JSON-RPC yang sudah deprecated).
+- **Explorer:** Suiscan (`suiscan.xyz`).
 - **Smart Contracts:** Sui Move (Dynamic Fields & Events).
-- **Backend:** Node.js Express + Prisma (PostgreSQL).
+- **Backend:** Node.js (>= v22 / v24), Express 5, Prisma (PostgreSQL), `@mysten/sui` v2 (`SuiGrpcClient`).
 
 ## 📜 Smart Contracts (Sui Move)
 
@@ -48,9 +49,10 @@ Kontrak pintar berlokasi di folder `move/passport/`.
 ## 📋 Konfigurasi Environment (.env.local)
 
 ```env
-# Sui Network
+# Sui Network (Sui gRPC Endpoint)
 NEXT_PUBLIC_SUI_NETWORK=testnet
 NEXT_PUBLIC_SUI_TESTNET_URL=https://fullnode.testnet.sui.io:443
+NEXT_PUBLIC_SUI_MAINNET_URL=https://fullnode.mainnet.sui.io:443
 
 # API Backend
 NEXT_PUBLIC_API_BASE_URL=https://db.sinjaikab.go.id/wisata/api
@@ -59,9 +61,14 @@ NEXT_PUBLIC_API_BASE_URL=https://db.sinjaikab.go.id/wisata/api
 NEXT_PUBLIC_ADMIN_EMAILS=muhammadtakdir@example.com
 NEXT_PUBLIC_ADMIN_ADDRESSES=0x...admin_wallet_address
 
-# Google Auth
+# Google & Web3Auth (Sapphire Devnet)
 NEXT_PUBLIC_GOOGLE_CLIENT_ID=your_google_id.apps.googleusercontent.com
+NEXT_PUBLIC_WEB3AUTH_CLIENT_ID=your_web3auth_client_id
 ```
+
+### Build & Instalasi Dependensi
+- Proyek menggunakan [`.npmrc`](.npmrc) (`legacy-peer-deps=true`) agar instalasi `@web3auth/modal` v11 berjalan lancar di lingkungan lokal maupun Vercel.
+- Script `npm run dev` dan `npm run build` menggunakan flag `--webpack` (Next.js 16 Webpack) beserta alias resolver di `next.config.ts`.
 
 ## 🛡️ Keamanan & Moderasi
 
@@ -72,16 +79,19 @@ NEXT_PUBLIC_GOOGLE_CLIENT_ID=your_google_id.apps.googleusercontent.com
 5.  **Verifikasi Lokasi:** Lokasi baru yang ditambahkan user tidak akan tampil di peta sebelum diverifikasi dan disetujui secara manual oleh admin.
 6.  **Verifikasi Klaim:** Kepemilikan tempat harus melalui proses persetujuan manual oleh admin.
 
-## 🔐 Status Web3 (Web3Auth)
+## 🔐 Status Web3 (Web3Auth v11 & Sui gRPC)
 
-- **Wallet Generation:** After social login, Web3Auth provides an Ethereum private key which is deterministically converted to an Ed25519 keypair. The resulting SUI address is used as the user's wallet and stored alongside their profile.
-- **Transaksi:** Pengguna menandatangani langsung dengan kunci yang dihasilkan, tanpa memerlukan zk‑proof, ephemeral key, atau prover eksternal. Semua proses top‑up/gasless tetap ditangani oleh backend sponsor seperti sebelumnya.
+- **Social Login & Auth:** Menggunakan `@web3auth/modal` v11 (`WEB3AUTH_NETWORK.SAPPHIRE_DEVNET`) dengan custom Google Auth Connection ID `jelajahsinjai` (`modalConfig` pada `WALLET_CONNECTORS.AUTH`). Token sesi diambil melalui `getAuthTokenInfo()` untuk verifikasi JWKS di backend.
+- **Wallet Generation:** Setelah login berhasil, provider aktif diakses lewat `connection.ethereumProvider` untuk mengekstrak `private_key` secara deterministik dan dikonversi menjadi `Ed25519Keypair` Sui (`@mysten/sui/keypairs/ed25519`) agar alamat wallet dan NFT Paspor pengguna tetap konsisten.
+- **Sui gRPC Transport:** Seluruh pembacaan saldo (`getBalance`), daftar aset/NFT Paspor (`listBalances`, `listOwnedObjects`), serta eksekusi transaksi sponsor (`executeTransaction`, `signAndExecuteTransaction`, `listCoins`) di frontend dan backend berjalan menggunakan `SuiGrpcClient` (`@mysten/sui/grpc`).
+- **Transaksi:** Pengguna menandatangani bytes transaksi yang telah disponsori oleh backend (`POST /api/sponsor`) menggunakan keypair masing-masing, tanpa memerlukan zk‑proof, ephemeral key, atau prover eksternal.
 
-_(Catatan: repository awal menggunakan zkLogin dan prover, tetapi sistem telah beralih ke Web3Auth untuk menyederhanakan proses dan menghilangkan ketergantungan terhadap layanan ZK. Jika Anda masih mengeksplorasi fitur zkLogin, lihat commit terdahulu atau gunakan branch khusus.)_
+_(Catatan: repository awal menggunakan zkLogin, Web3Auth v9, dan JSON-RPC publik, tetapi sistem telah dimigrasikan ke Web3Auth v11 dan Sui gRPC seiring penghentian layanan JSON-RPC pada public fullnode Sui.)_
 
-## 📂 Persyaratan Database (Prisma)
+## 📂 Backend & Persyaratan Database (Prisma)
 
-Gunakan file `backend_fixes/schema.prisma` sebagai acuan struktur tabel. Pastikan field `passportObjectId` pada model `User` tersedia untuk mencatat ID NFT Paspor user.
+- Kode backend referensi berlokasi di `backend_fixes/index.js` (memerlukan Node.js >= v22/v24 dan `@mysten/sui@^2.4.0` untuk `SuiGrpcClient`).
+- Gunakan file `backend_fixes/schema.prisma` sebagai acuan struktur tabel. Pastikan field `passportObjectId` pada model `User` tersedia untuk mencatat ID NFT Paspor user.
 
 ---
 © 2026 Pemerintah Kabupaten Sinjai - Digitalisasi Wisata Sinjai.

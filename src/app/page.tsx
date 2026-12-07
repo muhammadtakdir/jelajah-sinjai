@@ -21,6 +21,7 @@ import LeaderboardModal from "@/components/LeaderboardModal";
 import SendReceiveModal from "@/components/SendReceiveModal";
 import { ArrowUpRight, ArrowDownLeft } from "lucide-react";
 import { validateContent } from "@/lib/moderation";
+import { fetchSuiBalanceGrpc, fetchUserAssetsGrpc } from "@/lib/suiClient";
 
 export default function Home() {
 	const { user, isAuthenticated, logout } = useGoogleUser();
@@ -232,20 +233,9 @@ export default function Home() {
 		queryFn: async () => {
 			if (!user?.suiAddress) return "0.00";
 			try {
-				const res = await fetch("https://fullnode.testnet.sui.io:443", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						jsonrpc: "2.0",
-						id: 1,
-						method: "suix_getBalance",
-						params: [user.suiAddress]
-					})
-				});
-				const json = await res.json();
-				const balance = json.result?.totalBalance || 0;
-				return (Number(balance) / 1_000_000_000).toFixed(2);
+				return await fetchSuiBalanceGrpc(user.suiAddress);
 			} catch (e) {
+				console.error("Failed to fetch SUI balance via gRPC:", e);
 				return "0.00";
 			}
 		},
@@ -259,35 +249,9 @@ export default function Home() {
 		queryFn: async () => {
 			if (!user?.suiAddress) return { tokens: [], nfts: [] };
 			try {
-				const res = await fetch("https://fullnode.testnet.sui.io:443", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify([
-						{
-							jsonrpc: "2.0",
-							id: 1,
-							method: "suix_getCoins",
-							params: [user.suiAddress]
-						},
-						{
-							jsonrpc: "2.0",
-							id: 2,
-							method: "suix_getOwnedObjects",
-							params: [
-								user.suiAddress,
-								{
-									filter: { MatchNone: [{ StructType: "0x2::coin::Coin" }] },
-									options: { showContent: true, showDisplay: true }
-								}
-							]
-						}
-					])
-				});
-				const json = await res.json();
-				const tokens = json[0]?.result?.data || [];
-				const nfts = json[1]?.result?.data || [];
-				return { tokens, nfts };
+				return await fetchUserAssetsGrpc(user.suiAddress);
 			} catch (e) {
+				console.error("Failed to fetch user assets via gRPC:", e);
 				return { tokens: [], nfts: [] };
 			}
 		},
@@ -1572,7 +1536,12 @@ export default function Home() {
 
 						{/* PASSPORT NFT CARD */}
 						{(() => {
-							const nft = userAssets?.nfts?.find((n: any) => n.data?.objectId === user?.passportObjectId);
+							const nft = userAssets?.nfts?.find(
+								(n: any) =>
+									(user?.passportObjectId && n.data?.objectId === user.passportObjectId) ||
+									n.data?.type?.endsWith("::passport::Passport")
+							);
+							const passportId = user?.passportObjectId || nft?.data?.objectId;
 							const level = nft?.data?.content?.fields?.level || 0;
 							
 							const getCardStyle = () => {
@@ -1593,7 +1562,7 @@ export default function Home() {
 												<h3 className="text-xl font-black tracking-tight">{t.passport_nft}</h3>
 												<p className="text-[10px] text-white/70 font-medium">{t.passport_description}</p>
 											</div>
-											{user?.passportObjectId ? (
+											{passportId ? (
 												<div className={`px-4 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border border-white/30 bg-white/20 backdrop-blur-sm shadow-inner`}>
 													{level >= 2 ? t.level_gold : level >= 1 ? t.level_silver : t.level_bronze}
 												</div>
@@ -1631,7 +1600,7 @@ export default function Home() {
 											</div>
 											<div className="text-right">
 												<span className="text-[8px] font-bold uppercase tracking-[0.2em] text-white/50">Passport ID</span>
-												<p className="text-[10px] font-mono opacity-60">{user?.passportObjectId?.slice(0, 8)}...</p>
+												<p className="text-[10px] font-mono opacity-60">{passportId ? `${passportId.slice(0, 8)}...` : "..."}</p>
 											</div>
 										</div>
 									</div>
@@ -1848,7 +1817,7 @@ export default function Home() {
 							</div>
 
 							{/* User Assets (Tokens & NFTs) */}
-							{(userAssets?.tokens?.length > 0 || userAssets?.nfts?.length > 0) && (
+							{((userAssets?.tokens?.length || 0) > 0 || (userAssets?.nfts?.length || 0) > 0) && (
 								<div className="mb-6 space-y-4">
 									{(userAssets?.tokens?.length || 0) > 0 && (
 										<div>
