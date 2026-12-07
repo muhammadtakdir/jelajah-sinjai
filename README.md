@@ -22,7 +22,7 @@ Jelajah Sinjai adalah aplikasi pariwisata modern berbasis Web3 untuk Kabupaten S
 - **Smart Add Location:** Fitur deteksi duplikasi nama tempat otomatis sebelum mengusulkan lokasi baru.
 - **Leaderboard & Gamification:** Poin aktivitas dan Badge (Check-in Explorer, Location Explorer) untuk user teraktif.
 - **Sistem Notifikasi:** Broadcast pengumuman dan event wisata langsung dari Admin ke semua user.
-- **Aduan Masyarakat:** Fitur pelaporan cepat keluhan warga (kategori *Layanan Publik*, *Sarana/Prasarana Umum*, *Kebersihan/Lingkungan*, dan *Kejadian*) beserta foto, tanggal aduan otomatis, kolom komentar publik, dan pembaruan status oleh Admin.
+- **Aduan Masyarakat & Monitoring Publik:** Fitur pelaporan cepat keluhan warga (kategori *Layanan Publik*, *Sarana/Prasarana Umum*, *Kebersihan/Lingkungan*, dan *Kejadian*) beserta foto, tanggal aduan otomatis, kolom komentar publik, disposisi OPD penanggung jawab dinamis (pilih atau ketik baru untuk tersimpan permanen & dapat diedit admin), tracking detail **Sebelum vs Sesudah** (tanggapan resmi & foto bukti penanganan), serta dashboard **Monitoring & Rekap Publik** (grafik visual, tabel rekap per OPD/kategori, dan ekspor CSV).
 - **Multi-Bahasa (ID/EN):** Dukungan penuh Bahasa Indonesia dan Inggris.
 
 ## 🛠️ Tech Stack
@@ -79,6 +79,7 @@ NEXT_PUBLIC_WEB3AUTH_CLIENT_ID=your_web3auth_client_id
 4.  **Moderasi Konten:** Admin dapat menyembunyikan komentar atau cekin yang melanggar etika langsung dari UI.
 5.  **Verifikasi Lokasi:** Lokasi baru yang ditambahkan user tidak akan tampil di peta sebelum diverifikasi dan disetujui secara manual oleh admin.
 6.  **Verifikasi Klaim:** Kepemilikan tempat harus melalui proses persetujuan manual oleh admin.
+7.  **Perlindungan Data Pribadi (UU PDP):** Pelaporan aduan mendukung mode anonim (*privacy by default*), penyamaran nama tampilan publik, peniadaan eksposur `userId`/`suiAddress`/`googleSub` pada API aduan, redaksi otomatis NIK/nomor kontak/email, serta pembersihan metadata lokasi GPS/EXIF pada foto yang diunggah.
 
 ## 🔐 Status Web3 (Web3Auth v11 & Sui gRPC)
 

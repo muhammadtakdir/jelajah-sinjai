@@ -107,3 +107,27 @@ export function validateContent(text: string, previousTexts: string[] = []): { v
 
     return { valid: true };
 }
+
+export function detectPII(text: string): { hasPII: boolean; types: string[] } {
+    if (!text || typeof text !== "string") {
+        return { hasPII: false, types: [] };
+    }
+    const types: string[] = [];
+    if (/\b\d{16}\b/.test(text)) {
+        types.push("NIK");
+    }
+    if (/(?:\+62|62|0)[\s.-]*8[1-9](?:[\s.-]*\d){6,11}\b/.test(text)) {
+        types.push("No. Telepon/WA");
+    }
+    if (/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(text)) {
+        types.push("Email");
+    }
+    return { hasPII: types.length > 0, types };
+}
+
+export function sanitizeCsvCell(value: string | number | null | undefined): string {
+    const raw = value === null || value === undefined ? "" : String(value);
+    const trimmed = raw.trimStart();
+    const formulaSafe = /^[=+\-@\t\r]/.test(trimmed) ? `'${raw}` : raw;
+    return `"${formulaSafe.replace(/"/g, '""')}"`;
+}

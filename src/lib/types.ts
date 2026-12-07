@@ -34,32 +34,94 @@ export const ADUAN_CATEGORIES = [
 
 export type AduanCategory = (typeof ADUAN_CATEGORIES)[number];
 
+export interface OpdItem {
+	id: number;
+	nama: string;
+	createdAt?: string;
+}
+
 export interface AduanComment {
 	id: number;
 	aduanId: number;
-	userId: number;
+	userId?: number;
 	text: string;
 	isHidden?: boolean;
 	createdAt: string;
 	user?: {
-		id: number;
+		id?: number;
 		nama?: string | null;
 	};
 }
 
 export interface Aduan {
 	id: number;
-	userId: number;
+	ticketCode?: string;
+	userId?: number;
 	kategori: string;
 	isi: string;
 	foto?: string | null;
 	status: "baru" | "diproses" | "selesai" | string;
+	isAnonymous?: boolean;
+	instansi?: string | null;
+	tanggapan?: string | null;
+	fotoTindakLanjut?: string | null;
+	diprosesAt?: string | null;
+	selesaiAt?: string | null;
 	isHidden?: boolean;
 	createdAt: string;
+	updatedAt?: string;
+	isMine?: boolean;
+	pelapor?: {
+		nama: string;
+	};
 	user?: {
-		id: number;
+		id?: number;
 		nama?: string | null;
 		suiAddress?: string | null;
 	};
 	comments?: AduanComment[];
+}
+
+export interface AduanRekapSummary {
+	total: number;
+	baru: number;
+	diproses: number;
+	selesai: number;
+	completionRate: number;
+	avgResolutionHours: number | null;
+}
+
+export interface AduanRekapKategoriRow {
+	kategori: string;
+	baru: number;
+	diproses: number;
+	selesai: number;
+	total: number;
+	completionRate: number;
+}
+
+export interface AduanRekapInstansiRow {
+	instansi: string;
+	isUnassigned: boolean;
+	baru: number;
+	diproses: number;
+	selesai: number;
+	total: number;
+	completionRate: number;
+	avgResolutionHours: number | null;
+}
+
+export interface AduanRekapTrendRow {
+	month: string;
+	baru: number;
+	diproses: number;
+	selesai: number;
+	total: number;
+}
+
+export interface AduanRekapResponse {
+	summary: AduanRekapSummary;
+	byKategori: AduanRekapKategoriRow[];
+	byInstansi: AduanRekapInstansiRow[];
+	monthlyTrend: AduanRekapTrendRow[];
 }

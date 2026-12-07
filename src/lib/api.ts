@@ -29,9 +29,12 @@ export const API_ENDPOINTS = {
 	SPONSOR: `${API_BASE_URL}/sponsor`,
 	TX_RECORD: `${API_BASE_URL}/tx/record`,
 	ADUAN: `${API_BASE_URL}/aduan`,
+	ADUAN_REKAP: `${API_BASE_URL}/aduan/rekap`,
 	ADUAN_COMMENT: (id: number) => `${API_BASE_URL}/aduan/${id}/comment`,
 	ADUAN_STATUS: (id: number) => `${API_BASE_URL}/aduan/${id}/status`,
 	ADUAN_HIDE: (id: number) => `${API_BASE_URL}/aduan/${id}/hide`,
 	ADUAN_COMMENT_HIDE: (id: number) => `${API_BASE_URL}/aduan/comment/${id}/hide`,
+	OPD: `${API_BASE_URL}/opd`,
+	OPD_DETAIL: (id: number) => `${API_BASE_URL}/opd/${id}`,
 	SUI_EXPLORER: (digest: string) => `https://suiscan.xyz/${SUI_NETWORK}/tx/${digest}`,
 };

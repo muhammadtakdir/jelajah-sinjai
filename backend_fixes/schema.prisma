@@ -153,17 +153,31 @@ model ClaimRequest {
 }
 
 model Aduan {
-  id          Int            @id @default(autoincrement())
-  userId      Int
-  kategori    String         // Layanan Publik, Sarana/Prasarana Umum, Kebersihan/Lingkungan, Kejadian
-  isi         String
-  foto        String?
-  status      String         @default("baru") // baru, diproses, selesai
-  isHidden    Boolean        @default(false)
-  createdAt   DateTime       @default(now())
+  id               Int            @id @default(autoincrement())
+  userId           Int
+  kategori         String         // Layanan Publik, Sarana/Prasarana Umum, Kebersihan/Lingkungan, Kejadian
+  isi              String
+  foto             String?
+  status           String         @default("baru") // baru, diproses, selesai
+  isAnonymous      Boolean        @default(false)
+  instansi         String?        // Nama OPD / Instansi penanggung jawab
+  tanggapan        String?        // Catatan tindak lanjut / penyelesaian resmi instansi
+  fotoTindakLanjut String?        // URL /uploads/... bukti foto penanganan (Sesudah)
+  diprosesAt       DateTime?
+  selesaiAt        DateTime?
+  isHidden         Boolean        @default(false)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @default(now()) @updatedAt
 
-  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  comments    AduanComment[]
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comments         AduanComment[]
+}
+
+model Opd {
+  id        Int      @id @default(autoincrement())
+  nama      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
 }
 
 model AduanComment {

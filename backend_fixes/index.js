@@ -293,6 +293,29 @@ function validateServerContent(raw, maxLen = 1000, allowEmpty = false) {
   return { valid: true, clean };
 }
 
+// Perlindungan Data Pribadi (UU PDP): redaksi NIK, No. Telepon/WA Indonesia, Email, dan penyamaran nama publik
+function redactPII(text) {
+  if (typeof text !== 'string' || !text) return '';
+  return text
+    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[EMAIL DISAMARKAN]')
+    .replace(/\b\d{16}\b/g, '[NIK DISAMARKAN]')
+    .replace(/(?:\+62|62|0)[\s.-]*8[1-9](?:[\s.-]*\d){6,11}\b/g, '[NO. KONTAK DISAMARKAN]');
+}
+
+function maskDisplayName(rawName, fallback = 'Warga Sinjai') {
+  let clean = sanitizeText(rawName, 80);
+  if (!clean) return fallback;
+  if (clean.includes('@')) {
+    clean = clean.split('@')[0].trim();
+  }
+  if (!clean) return fallback;
+  const words = clean.split(/\s+/).filter(Boolean).slice(0, 2);
+  if (words.length === 0) return fallback;
+  return words
+    .map((word) => (word.length <= 2 ? `${word[0]}***` : `${word.slice(0, 2)}***`))
+    .join(' ');
+}
+
 function sanitizeMediaUrl(raw) {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -435,6 +458,45 @@ const adminOnly = (req, res, next) => {
   next();
 };
 
+const optionalAuthenticateJWT = (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return next();
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token || token === "undefined" || token === "null") {
+    return next();
+  }
+
+  jwt.verify(token, getKey, { algorithms: ['ES256', 'RS256'] }, async (err, decoded) => {
+    if (err || !decoded || typeof decoded !== 'object') {
+      return next();
+    }
+    const sub = decoded.sub || decoded.verifierId || decoded.email;
+    if (!sub) return next();
+
+    try {
+      const subStr = String(sub);
+      const emailStr = decoded.email ? String(decoded.email) : undefined;
+      let user = await prisma.user.findUnique({ where: { googleSub: subStr } });
+      if (!user && emailStr) {
+        user = await prisma.user.findFirst({ where: { googleSub: emailStr } });
+      }
+      if (user) {
+        req.user = user;
+        req.googleUser = {
+          sub: subStr,
+          email: emailStr,
+          name: sanitizeText(decoded.name || decoded.nickname || "Traveler", 80) || "Traveler"
+        };
+      }
+    } catch (_) {
+      // Abaikan error opsional agar akses publik tetap berjalan
+    }
+    return next();
+  });
+};
+
 // HELPER: Log User Activity
 async function logActivity(userId, type, details = null) {
   try {
@@ -493,6 +555,103 @@ function verifyImageMagicBytes(filePath) {
   }
 }
 
+// Hapus metadata EXIF/GPS/XMP/IPTC pada file JPEG, PNG, dan WEBP demi privasi pelapor
+function stripImageMetadataBuffer(buf) {
+  try {
+    if (!Buffer.isBuffer(buf) || buf.length < 12) return buf;
+
+    // 1. JPEG
+    if (buf[0] === 0xff && buf[1] === 0xd8) {
+      const parts = [buf.subarray(0, 2)];
+      let pos = 2;
+      while (pos < buf.length) {
+        if (buf[pos] !== 0xff) break;
+        const markerStart = pos;
+        while (pos < buf.length && buf[pos] === 0xff) pos++;
+        if (pos >= buf.length) break;
+        const marker = buf[pos];
+        pos++;
+
+        if (marker === 0xd9) {
+          parts.push(Buffer.from([0xff, 0xd9]));
+          return Buffer.concat(parts);
+        }
+        if (marker === 0xda) {
+          parts.push(buf.subarray(markerStart));
+          return Buffer.concat(parts);
+        }
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+          parts.push(Buffer.from([0xff, marker]));
+          continue;
+        }
+        if (pos + 2 > buf.length) return buf;
+        const segLen = buf.readUInt16BE(pos);
+        if (segLen < 2 || pos + segLen > buf.length) return buf;
+
+        // APP1 (EXIF/GPS/XMP), APP12, APP13 (IPTC/Photoshop), COM
+        const shouldStrip = marker === 0xe1 || marker === 0xec || marker === 0xed || marker === 0xfe;
+        if (!shouldStrip) {
+          parts.push(buf.subarray(markerStart, pos + segLen));
+        }
+        pos += segLen;
+      }
+      return parts.length > 1 ? Buffer.concat(parts) : buf;
+    }
+
+    // 2. PNG
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+        buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) {
+      const parts = [buf.subarray(0, 8)];
+      const stripTypes = new Set(['eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME']);
+      let pos = 8;
+      while (pos + 12 <= buf.length) {
+        const len = buf.readUInt32BE(pos);
+        const type = buf.subarray(pos + 4, pos + 8).toString('ascii');
+        const chunkEnd = pos + 12 + len;
+        if (chunkEnd > buf.length) return buf;
+        if (!stripTypes.has(type)) {
+          parts.push(buf.subarray(pos, chunkEnd));
+        }
+        pos = chunkEnd;
+        if (type === 'IEND') break;
+      }
+      return Buffer.concat(parts);
+    }
+
+    // 3. WEBP
+    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+      const chunks = [];
+      let pos = 12;
+      while (pos + 8 <= buf.length) {
+        const fourCC = buf.subarray(pos, pos + 4).toString('ascii');
+        const chunkSize = buf.readUInt32LE(pos + 4);
+        const paddedSize = chunkSize + (chunkSize % 2);
+        const chunkEnd = pos + 8 + paddedSize;
+        if (chunkEnd > buf.length) return buf;
+
+        if (fourCC !== 'EXIF' && fourCC !== 'XMP ') {
+          const chunkSlice = Buffer.from(buf.subarray(pos, chunkEnd));
+          if (fourCC === 'VP8X' && chunkSize >= 10) {
+            chunkSlice[8] &= ~0x0c; // Bersihkan flag EXIF (bit 3) & XMP (bit 2)
+          }
+          chunks.push(chunkSlice);
+        }
+        pos = chunkEnd;
+      }
+      const body = Buffer.concat(chunks);
+      const header = Buffer.alloc(12);
+      header.write('RIFF', 0, 'ascii');
+      header.writeUInt32LE(4 + body.length, 4);
+      header.write('WEBP', 8, 'ascii');
+      return Buffer.concat([header, body]);
+    }
+
+    return buf;
+  } catch (_) {
+    return buf;
+  }
+}
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, path.join(__dirname, 'uploads')),
   filename: (req, file, cb) => {
@@ -525,6 +684,15 @@ app.post('/api/upload', authenticateJWT, uploadLimiter, (req, res) => {
     if (!verifyImageMagicBytes(req.file.path)) {
       await fs.promises.unlink(req.file.path).catch(() => {});
       return res.status(400).json({ error: 'Isi file bukan gambar yang valid' });
+    }
+    try {
+      const rawBuf = await fs.promises.readFile(req.file.path);
+      const cleanBuf = stripImageMetadataBuffer(rawBuf);
+      if (cleanBuf.length !== rawBuf.length || !cleanBuf.equals(rawBuf)) {
+        await fs.promises.writeFile(req.file.path, cleanBuf);
+      }
+    } catch (stripErr) {
+      console.error('[UPLOAD] EXIF strip warning:', stripErr.message);
     }
     res.json({ url: `/uploads/${req.file.filename}` });
   });
@@ -1078,7 +1246,7 @@ app.get('/api/leaderboard', async (req, res) => {
     const leaderboard = users
       .map((u) => ({
         id: u.id,
-        nama: u.nama,
+        nama: u.nama && u.nama.includes('@') ? maskDisplayName(u.nama, 'Traveler') : u.nama,
         suiAddress: u.suiAddress,
         points: (u._count.checkIns * 1) + (u._count.ownedLocations * 5),
         totalCheckIn: u._count.checkIns,
@@ -1337,7 +1505,7 @@ app.patch('/api/admin/claims/:id', authenticateJWT, adminOnly, async (req, res) 
 });
 
 // ==========================================
-// ENDPOINTS: ADUAN MASYARAKAT
+// ENDPOINTS: MASTER OPD & ADUAN MASYARAKAT
 // ==========================================
 const ADUAN_CATEGORIES = [
   "Layanan Publik",
@@ -1346,10 +1514,330 @@ const ADUAN_CATEGORIES = [
   "Kejadian"
 ];
 
-app.get('/api/aduan', async (req, res) => {
+const DEFAULT_OPD_LIST = [
+  "Dinas PUPR",
+  "DLHK (Kebersihan & Lingkungan)",
+  "Dinas Perhubungan",
+  "Satpol PP & Damkar",
+  "BPBD",
+  "Dinas Pariwisata & Kebudayaan",
+  "Dinas Kesehatan",
+  "Dinas Kominfo & Persandian",
+  "Pemerintah Kecamatan/Kelurahan/Desa"
+];
+
+async function ensureInitialOpdSeeded() {
   try {
-    const { kategori } = req.query;
+    const count = await prisma.opd.count();
+    if (count === 0) {
+      const opdLogCount = await prisma.activityLog.count({
+        where: { type: { in: ['opd_add', 'opd_update', 'opd_delete'] } }
+      });
+      if (opdLogCount === 0) {
+        await prisma.opd.createMany({
+          data: DEFAULT_OPD_LIST.map((nama) => ({ nama })),
+          skipDuplicates: true
+        });
+      }
+    }
+  } catch (err) {
+    console.error('[OPD] Seed warning:', err.message);
+  }
+}
+
+async function ensureOpdSaved(rawInstansi) {
+  const clean = sanitizeText(rawInstansi, 120);
+  if (!clean) return null;
+  const existing = await prisma.opd.findFirst({
+    where: { nama: { equals: clean, mode: 'insensitive' } }
+  });
+  if (existing) return existing.nama;
+  try {
+    const created = await prisma.opd.create({ data: { nama: clean } });
+    return created.nama;
+  } catch (_) {
+    const retry = await prisma.opd.findFirst({
+      where: { nama: { equals: clean, mode: 'insensitive' } }
+    });
+    return retry ? retry.nama : clean;
+  }
+}
+
+function serializeAduan(aduan, viewerUser) {
+  const isMine = Boolean(viewerUser && aduan.userId === viewerUser.id);
+  const pelaporNama = aduan.isAnonymous
+    ? 'Pelapor Anonim'
+    : maskDisplayName(aduan.user?.nama, 'Warga Sinjai');
+
+  return {
+    id: aduan.id,
+    ticketCode: `ADU-${String(aduan.id).padStart(4, '0')}`,
+    kategori: aduan.kategori,
+    isi: redactPII(aduan.isi),
+    foto: sanitizeMediaUrl(aduan.foto),
+    status: aduan.status,
+    isAnonymous: Boolean(aduan.isAnonymous),
+    instansi: aduan.instansi || null,
+    tanggapan: aduan.tanggapan ? redactPII(aduan.tanggapan) : null,
+    fotoTindakLanjut: sanitizeMediaUrl(aduan.fotoTindakLanjut),
+    diprosesAt: aduan.diprosesAt,
+    selesaiAt: aduan.selesaiAt,
+    createdAt: aduan.createdAt,
+    updatedAt: aduan.updatedAt,
+    isMine,
+    pelapor: { nama: pelaporNama },
+    comments: (aduan.comments || []).map((c) => ({
+      id: c.id,
+      aduanId: c.aduanId,
+      text: redactPII(c.text),
+      createdAt: c.createdAt,
+      user: { nama: maskDisplayName(c.user?.nama, 'Warga') }
+    }))
+  };
+}
+
+app.get('/api/opd', async (req, res) => {
+  try {
+    await ensureInitialOpdSeeded();
+    const list = await prisma.opd.findMany({ orderBy: { nama: 'asc' } });
+    res.json(list);
+  } catch (err) {
+    return safeServerError(res, err, '[API] GET /api/opd:');
+  }
+});
+
+app.post('/api/opd', authenticateJWT, adminOnly, writeLimiter, async (req, res) => {
+  try {
+    const nameCheck = validateServerContent(req.body.nama, 120, false);
+    if (!nameCheck.valid) {
+      return res.status(400).json({ error: nameCheck.error });
+    }
+    const cleanNama = nameCheck.clean;
+    const dup = await prisma.opd.findFirst({
+      where: { nama: { equals: cleanNama, mode: 'insensitive' } }
+    });
+    if (dup) {
+      return res.status(409).json({ error: "Nama OPD sudah ada dalam daftar" });
+    }
+
+    const created = await prisma.opd.create({ data: { nama: cleanNama } });
+    await logActivity(req.user.id, "opd_add", {
+      id: created.id,
+      nama: created.nama,
+      adminName: req.user.nama || "Admin"
+    });
+    res.status(201).json(created);
+  } catch (err) {
+    return safeServerError(res, err, '[API] POST /api/opd:');
+  }
+});
+
+app.patch('/api/opd/:id', authenticateJWT, adminOnly, writeLimiter, async (req, res) => {
+  try {
+    const opdId = parsePositiveInt(req.params.id);
+    if (!opdId) return res.status(400).json({ error: "ID OPD tidak valid" });
+
+    const nameCheck = validateServerContent(req.body.nama, 120, false);
+    if (!nameCheck.valid) {
+      return res.status(400).json({ error: nameCheck.error });
+    }
+    const cleanNama = nameCheck.clean;
+
+    const existing = await prisma.opd.findUnique({ where: { id: opdId } });
+    if (!existing) return res.status(404).json({ error: "OPD tidak ditemukan" });
+
+    const dup = await prisma.opd.findFirst({
+      where: {
+        nama: { equals: cleanNama, mode: 'insensitive' },
+        NOT: { id: opdId }
+      }
+    });
+    if (dup) {
+      return res.status(409).json({ error: "Nama OPD tersebut sudah digunakan" });
+    }
+
+    const [updated] = await prisma.$transaction([
+      prisma.opd.update({ where: { id: opdId }, data: { nama: cleanNama } }),
+      prisma.aduan.updateMany({ where: { instansi: existing.nama }, data: { instansi: cleanNama } })
+    ]);
+
+    await logActivity(req.user.id, "opd_update", {
+      id: opdId,
+      oldNama: existing.nama,
+      newNama: cleanNama,
+      adminName: req.user.nama || "Admin"
+    });
+    res.json(updated);
+  } catch (err) {
+    return safeServerError(res, err, '[API] PATCH /api/opd/:id:');
+  }
+});
+
+app.delete('/api/opd/:id', authenticateJWT, adminOnly, writeLimiter, async (req, res) => {
+  try {
+    const opdId = parsePositiveInt(req.params.id);
+    if (!opdId) return res.status(400).json({ error: "ID OPD tidak valid" });
+
+    const existing = await prisma.opd.findUnique({ where: { id: opdId } });
+    if (!existing) return res.status(404).json({ error: "OPD tidak ditemukan" });
+
+    await prisma.opd.delete({ where: { id: opdId } });
+    await logActivity(req.user.id, "opd_delete", {
+      id: opdId,
+      nama: existing.nama,
+      adminName: req.user.nama || "Admin"
+    });
+    res.json({ success: true });
+  } catch (err) {
+    return safeServerError(res, err, '[API] DELETE /api/opd/:id:');
+  }
+});
+
+// Letakkan /api/aduan/rekap sebelum /api/aduan/:id/...
+app.get('/api/aduan/rekap', async (req, res) => {
+  try {
+    const { year, month } = req.query;
     const where = { isHidden: false };
+
+    if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(String(month))) {
+      const [yStr, mStr] = String(month).split('-');
+      const y = Number.parseInt(yStr, 10);
+      const m = Number.parseInt(mStr, 10);
+      const start = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0));
+      const end = new Date(Date.UTC(y, m, 1, 0, 0, 0));
+      where.createdAt = { gte: start, lt: end };
+    } else if (year && /^\d{4}$/.test(String(year))) {
+      const y = Number.parseInt(String(year), 10);
+      const start = new Date(Date.UTC(y, 0, 1, 0, 0, 0));
+      const end = new Date(Date.UTC(y + 1, 0, 1, 0, 0, 0));
+      where.createdAt = { gte: start, lt: end };
+    }
+
+    const rows = await prisma.aduan.findMany({
+      where,
+      select: {
+        status: true,
+        kategori: true,
+        instansi: true,
+        createdAt: true,
+        diprosesAt: true,
+        selesaiAt: true
+      }
+    });
+
+    const summary = {
+      total: rows.length,
+      baru: 0,
+      diproses: 0,
+      selesai: 0,
+      completionRate: 0,
+      avgResolutionHours: null
+    };
+
+    const kategoriMap = new Map();
+    for (const cat of ADUAN_CATEGORIES) {
+      kategoriMap.set(cat, { kategori: cat, baru: 0, diproses: 0, selesai: 0, total: 0, completionRate: 0 });
+    }
+
+    const instansiMap = new Map();
+    const monthMap = new Map();
+    let totalDurationHours = 0;
+    let resolvedWithDuration = 0;
+
+    for (const r of rows) {
+      const st = ['baru', 'diproses', 'selesai'].includes(r.status) ? r.status : 'baru';
+      summary[st] += 1;
+
+      if (st === 'selesai' && r.selesaiAt && r.createdAt) {
+        const hrs = Math.max(0, (new Date(r.selesaiAt).getTime() - new Date(r.createdAt).getTime()) / 3600000);
+        totalDurationHours += hrs;
+        resolvedWithDuration += 1;
+      }
+
+      if (!kategoriMap.has(r.kategori)) {
+        kategoriMap.set(r.kategori, { kategori: r.kategori, baru: 0, diproses: 0, selesai: 0, total: 0, completionRate: 0 });
+      }
+      const kEntry = kategoriMap.get(r.kategori);
+      kEntry[st] += 1;
+      kEntry.total += 1;
+
+      const isUnassigned = !r.instansi || !r.instansi.trim();
+      const opdKey = isUnassigned ? 'Belum Didisposisi' : r.instansi.trim();
+      if (!instansiMap.has(opdKey)) {
+        instansiMap.set(opdKey, {
+          instansi: opdKey,
+          isUnassigned,
+          baru: 0,
+          diproses: 0,
+          selesai: 0,
+          total: 0,
+          completionRate: 0,
+          avgResolutionHours: null,
+          _durationSum: 0,
+          _durationCount: 0
+        });
+      }
+      const iEntry = instansiMap.get(opdKey);
+      iEntry[st] += 1;
+      iEntry.total += 1;
+      if (st === 'selesai' && r.selesaiAt && r.createdAt) {
+        iEntry._durationSum += Math.max(0, (new Date(r.selesaiAt).getTime() - new Date(r.createdAt).getTime()) / 3600000);
+        iEntry._durationCount += 1;
+      }
+
+      const d = new Date(r.createdAt);
+      const mKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      if (!monthMap.has(mKey)) {
+        monthMap.set(mKey, { month: mKey, baru: 0, diproses: 0, selesai: 0, total: 0 });
+      }
+      const mEntry = monthMap.get(mKey);
+      mEntry[st] += 1;
+      mEntry.total += 1;
+    }
+
+    summary.completionRate = summary.total > 0 ? Math.round((summary.selesai / summary.total) * 100) : 0;
+    summary.avgResolutionHours = resolvedWithDuration > 0
+      ? Number((totalDurationHours / resolvedWithDuration).toFixed(1))
+      : null;
+
+    const byKategori = Array.from(kategoriMap.values()).map((k) => ({
+      ...k,
+      completionRate: k.total > 0 ? Math.round((k.selesai / k.total) * 100) : 0
+    }));
+
+    const byInstansi = Array.from(instansiMap.values())
+      .map(({ _durationSum, _durationCount, ...rest }) => ({
+        ...rest,
+        completionRate: rest.total > 0 ? Math.round((rest.selesai / rest.total) * 100) : 0,
+        avgResolutionHours: _durationCount > 0 ? Number((_durationSum / _durationCount).toFixed(1)) : null
+      }))
+      .sort((a, b) => {
+        if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
+        return b.total - a.total;
+      });
+
+    const monthlyTrend = Array.from(monthMap.values())
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .slice(-6);
+
+    res.json({ summary, byKategori, byInstansi, monthlyTrend });
+  } catch (err) {
+    return safeServerError(res, err, '[API] GET /api/aduan/rekap:');
+  }
+});
+
+app.get('/api/aduan', optionalAuthenticateJWT, async (req, res) => {
+  try {
+    const { kategori, status, instansi, mine } = req.query;
+    const where = { isHidden: false };
+
+    if (mine === 'true') {
+      if (!req.user) {
+        return res.json([]);
+      }
+      where.userId = req.user.id;
+    }
+
     if (kategori && kategori !== 'Semua') {
       const cat = sanitizeText(kategori, 80);
       if (!ADUAN_CATEGORIES.includes(cat)) {
@@ -1358,20 +1846,36 @@ app.get('/api/aduan', async (req, res) => {
       where.kategori = cat;
     }
 
+    if (status && status !== 'Semua') {
+      const st = sanitizeText(status, 30);
+      if (!['baru', 'diproses', 'selesai'].includes(st)) {
+        return res.status(400).json({ error: "Status aduan tidak valid" });
+      }
+      where.status = st;
+    }
+
+    if (instansi && instansi !== 'Semua') {
+      if (instansi === '__BELUM__') {
+        where.OR = [{ instansi: null }, { instansi: '' }];
+      } else {
+        where.instansi = sanitizeText(instansi, 120);
+      }
+    }
+
     const aduanList = await prisma.aduan.findMany({
       where,
       take: 200,
       orderBy: { createdAt: 'desc' },
       include: {
-        user: { select: { id: true, nama: true, suiAddress: true } },
+        user: { select: { nama: true } },
         comments: {
           where: { isHidden: false },
           orderBy: { createdAt: 'asc' },
-          include: { user: { select: { id: true, nama: true } } }
+          include: { user: { select: { nama: true } } }
         }
       }
     });
-    res.json(aduanList);
+    res.json(aduanList.map((item) => serializeAduan(item, req.user)));
   } catch (err) {
     return safeServerError(res, err, '[API] GET /api/aduan:');
   }
@@ -1379,7 +1883,7 @@ app.get('/api/aduan', async (req, res) => {
 
 app.post('/api/aduan', authenticateJWT, writeLimiter, async (req, res) => {
   try {
-    const { kategori, isi, foto } = req.body;
+    const { kategori, isi, foto, isAnonymous } = req.body;
     const isiCheck = validateServerContent(isi, 2000, false);
     if (!isiCheck.valid) {
       return res.status(400).json({ error: isiCheck.error });
@@ -1387,28 +1891,31 @@ app.post('/api/aduan', authenticateJWT, writeLimiter, async (req, res) => {
     if (!kategori || !ADUAN_CATEGORIES.includes(kategori)) {
       return res.status(400).json({ error: "Kategori aduan tidak valid" });
     }
+    const isiSafe = redactPII(isiCheck.clean);
     const fotoClean = sanitizeMediaUrl(foto);
 
     const aduan = await prisma.aduan.create({
       data: {
         userId: req.user.id,
         kategori,
-        isi: isiCheck.clean,
-        foto: fotoClean
+        isi: isiSafe,
+        foto: fotoClean,
+        isAnonymous: Boolean(isAnonymous)
       },
       include: {
-        user: { select: { id: true, nama: true, suiAddress: true } },
-        comments: { include: { user: { select: { id: true, nama: true } } } }
+        user: { select: { nama: true } },
+        comments: { include: { user: { select: { nama: true } } } }
       }
     });
 
     await logActivity(req.user.id, "add_aduan", {
       id: aduan.id,
       kategori,
-      isi: aduan.isi.slice(0, 80)
+      isAnonymous: Boolean(isAnonymous),
+      isi: isiSafe.slice(0, 60)
     });
 
-    res.status(201).json(aduan);
+    res.status(201).json(serializeAduan(aduan, req.user));
   } catch (err) {
     return safeServerError(res, err, '[API] POST /api/aduan:');
   }
@@ -1424,6 +1931,7 @@ app.post('/api/aduan/:id/comment', authenticateJWT, writeLimiter, async (req, re
     if (!textCheck.valid) {
       return res.status(400).json({ error: textCheck.error });
     }
+    const textSafe = redactPII(textCheck.clean);
 
     const target = await prisma.aduan.findUnique({ where: { id: aduanId } });
     if (!target || target.isHidden) {
@@ -1434,39 +1942,107 @@ app.post('/api/aduan/:id/comment', authenticateJWT, writeLimiter, async (req, re
       data: {
         aduanId,
         userId: req.user.id,
-        text: textCheck.clean
+        text: textSafe
       },
-      include: { user: { select: { id: true, nama: true } } }
+      include: { user: { select: { nama: true } } }
     });
 
     await logActivity(req.user.id, "aduan_comment", { aduanId });
-    res.status(201).json(comment);
+    res.status(201).json({
+      id: comment.id,
+      aduanId: comment.aduanId,
+      text: comment.text,
+      createdAt: comment.createdAt,
+      user: { nama: maskDisplayName(comment.user?.nama, 'Warga') }
+    });
   } catch (err) {
     return safeServerError(res, err, '[API] POST /api/aduan/:id/comment:');
   }
 });
 
-app.patch('/api/aduan/:id/status', authenticateJWT, adminOnly, async (req, res) => {
+app.patch('/api/aduan/:id/status', authenticateJWT, adminOnly, writeLimiter, async (req, res) => {
   try {
     const aduanId = parsePositiveInt(req.params.id);
     if (!aduanId) return res.status(400).json({ error: "ID aduan tidak valid" });
-    const { status } = req.body;
+    const { status, instansi, tanggapan, fotoTindakLanjut } = req.body;
     if (!['baru', 'diproses', 'selesai'].includes(status)) {
       return res.status(400).json({ error: "Status aduan tidak valid" });
     }
 
+    const existing = await prisma.aduan.findUnique({ where: { id: aduanId } });
+    if (!existing) return res.status(404).json({ error: "Aduan tidak ditemukan" });
+
+    const updateData = { status };
+
+    if (instansi !== undefined) {
+      if (instansi === null || String(instansi).trim() === '') {
+        updateData.instansi = null;
+      } else {
+        const instansiCheck = validateServerContent(String(instansi), 120, false);
+        if (!instansiCheck.valid) {
+          return res.status(400).json({ error: instansiCheck.error });
+        }
+        updateData.instansi = await ensureOpdSaved(instansiCheck.clean);
+      }
+    }
+
+    if (tanggapan !== undefined) {
+      if (tanggapan === null || String(tanggapan).trim() === '') {
+        updateData.tanggapan = null;
+      } else {
+        const tanggapanCheck = validateServerContent(String(tanggapan), 2000, true);
+        if (!tanggapanCheck.valid) {
+          return res.status(400).json({ error: tanggapanCheck.error });
+        }
+        updateData.tanggapan = redactPII(tanggapanCheck.clean);
+      }
+    }
+
+    if (fotoTindakLanjut !== undefined) {
+      if (fotoTindakLanjut === null || String(fotoTindakLanjut).trim() === '') {
+        updateData.fotoTindakLanjut = null;
+      } else {
+        const cleanFoto = sanitizeMediaUrl(fotoTindakLanjut);
+        if (!cleanFoto) {
+          return res.status(400).json({ error: "URL foto tindak lanjut tidak valid" });
+        }
+        updateData.fotoTindakLanjut = cleanFoto;
+      }
+    }
+
+    const now = new Date();
+    if (status === 'baru') {
+      updateData.diprosesAt = null;
+      updateData.selesaiAt = null;
+    } else if (status === 'diproses') {
+      updateData.diprosesAt = existing.diprosesAt || now;
+      updateData.selesaiAt = null;
+    } else if (status === 'selesai') {
+      updateData.diprosesAt = existing.diprosesAt || now;
+      updateData.selesaiAt = existing.status === 'selesai' && existing.selesaiAt ? existing.selesaiAt : now;
+    }
+
     const updated = await prisma.aduan.update({
       where: { id: aduanId },
-      data: { status }
+      data: updateData,
+      include: {
+        user: { select: { nama: true } },
+        comments: {
+          where: { isHidden: false },
+          orderBy: { createdAt: 'asc' },
+          include: { user: { select: { nama: true } } }
+        }
+      }
     });
 
     await logActivity(req.user.id, "aduan_status", {
       id: aduanId,
       status,
+      instansi: updated.instansi || null,
       adminName: req.user.nama || "Admin",
       adminWallet: req.user.suiAddress
     });
-    res.json(updated);
+    res.json(serializeAduan(updated, req.user));
   } catch (err) {
     return safeServerError(res, err, '[API] PATCH /api/aduan/:id/status:');
   }
