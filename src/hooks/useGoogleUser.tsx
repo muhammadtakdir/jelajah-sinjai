@@ -8,6 +8,11 @@ import {
 	WEB3AUTH_NETWORK,
 	WALLET_CONNECTORS,
 	UX_MODE,
+	CHAIN_NAMESPACES,
+	CONNECTOR_EVENTS,
+	MFA_LEVELS,
+	AUTH_CONNECTION,
+	type CustomChainConfig,
 	type Connection,
 } from "@web3auth/modal";
 import { API_ENDPOINTS } from "@/lib/api";
@@ -27,6 +32,8 @@ interface GoogleAuthContextType {
 	walletKeypair?: Ed25519Keypair;
 	login: () => Promise<void>;
 	logout: () => void;
+	resetAuthSession: () => Promise<void>;
+	isLoggingIn: boolean;
 	getFreshJwt: (forceRefresh?: boolean) => Promise<string>;
 	authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 	isAuthenticated: boolean;
@@ -41,6 +48,47 @@ const hexToUint8Array = (hex: string) => {
 	const match = cleanHex.match(/.{1,2}/g);
 	if (!match) return new Uint8Array();
 	return new Uint8Array(match.map((byte) => parseInt(byte, 16)));
+};
+
+const W3A_STORAGE_PREFIXES = ["auth_store", "web3auth", "w3a", "openlogin", "torus"];
+
+function clearWeb3AuthStorage() {
+	if (typeof window === "undefined") return;
+	for (const store of [window.localStorage, window.sessionStorage]) {
+		try {
+			const keys: string[] = [];
+			for (let i = 0; i < store.length; i++) {
+				const k = store.key(i);
+				if (k) keys.push(k);
+			}
+			keys.forEach((k) => {
+				const lk = k.toLowerCase();
+				if (W3A_STORAGE_PREFIXES.some((p) => lk.startsWith(p))) store.removeItem(k);
+			});
+		} catch {}
+	}
+}
+
+function purgeLegacyV9Storage() {
+	try {
+		window.localStorage.removeItem("openlogin_store");
+		window.localStorage.removeItem("Web3Auth-cachedAdapter");
+	} catch {}
+}
+
+const isMainnet = process.env.NEXT_PUBLIC_SUI_NETWORK === "mainnet";
+const suiChain: CustomChainConfig = {
+	chainNamespace: CHAIN_NAMESPACES.OTHER,
+	chainId: isMainnet ? "sui-mainnet" : "sui-testnet",
+	rpcTarget: isMainnet
+		? process.env.NEXT_PUBLIC_SUI_MAINNET_URL || "https://fullnode.mainnet.sui.io:443"
+		: process.env.NEXT_PUBLIC_SUI_TESTNET_URL || "https://fullnode.testnet.sui.io:443",
+	displayName: isMainnet ? "Sui Mainnet" : "Sui Testnet",
+	blockExplorerUrl: `https://suiscan.xyz/${isMainnet ? "mainnet" : "testnet"}`,
+	ticker: "SUI",
+	tickerName: "Sui",
+	decimals: 9,
+	logo: "https://cryptologos.cc/logos/sui-sui-logo.png",
 };
 
 function isJwtNearExpiry(token?: string | null): boolean {
@@ -59,6 +107,9 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 	const [walletKeypair, setWalletKeypair] = useState<Ed25519Keypair | undefined>(undefined);
 	const [web3auth, setWeb3auth] = useState<Web3Auth | null>(null);
 	const [isInitializing, setIsInitializing] = useState(true);
+	const [isLoggingIn, setIsLoggingIn] = useState(false);
+	const initStartedRef = useRef(false);
+	const handlingConnectionRef = useRef<Promise<void> | null>(null);
 
 	const web3authRef = useRef<Web3Auth | null>(null);
 	const userRef = useRef<GoogleUser | null>(null);
@@ -69,13 +120,23 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 
 	// Initialize Web3Auth on mount
 	useEffect(() => {
+		if (initStartedRef.current) return;
+		initStartedRef.current = true;
 		const init = async () => {
 			try {
+				purgeLegacyV9Storage();
+				const host = window.location.hostname;
+				if (host !== "localhost" && host !== "jelajah-sinjai.vercel.app") {
+					console.warn("[Web3Auth] Origin", window.location.origin, "harus di-whitelist di Web3Auth Dashboard.");
+				}
 				const clientId = process.env.NEXT_PUBLIC_WEB3AUTH_CLIENT_ID || "";
 
 				const w3a = new Web3Auth({
 					clientId,
 					web3AuthNetwork: WEB3AUTH_NETWORK.SAPPHIRE_DEVNET,
+					chains: [suiChain],
+					defaultChainId: suiChain.chainId,
+					mfaLevel: MFA_LEVELS.NONE,
 					uiConfig: {
 						appName: "Jelajah Sinjai",
 						theme: { primary: "#2563eb" },
@@ -83,7 +144,7 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 						logoDark: "https://web3auth.io/images/w3a-D-Favicon-1.svg",
 						defaultLanguage: "en",
 						mode: "light",
-						uxMode: UX_MODE.POPUP,
+						uxMode: UX_MODE.REDIRECT,
 					},
 					modalConfig: {
 						connectors: {
@@ -100,12 +161,25 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 					},
 				});
 
-				await w3a.init();
 				web3authRef.current = w3a;
+				w3a.on(CONNECTOR_EVENTS.CONNECTED, () => {
+					void safeHandleConnected(w3a);
+				});
+				w3a.on(CONNECTOR_EVENTS.ERRORED, (e: unknown) => {
+					console.error("[Web3Auth] error:", e);
+					setIsLoggingIn(false);
+				});
+				w3a.on(CONNECTOR_EVENTS.REHYDRATION_ERROR, (e: unknown) => {
+					console.warn("[Web3Auth] rehydration error:", e);
+					clearWeb3AuthStorage();
+					setIsLoggingIn(false);
+				});
+
+				await w3a.init();
 				setWeb3auth(w3a);
 
-				if (w3a.connected && w3a.connection?.ethereumProvider) {
-					await handleConnectedProvider(w3a, w3a.connection);
+				if (w3a.connected) {
+					await safeHandleConnected(w3a);
 				}
 			} catch (error) {
 				console.error("Web3Auth init error:", error);
@@ -198,8 +272,25 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 		return res;
 	};
 
+	const safeHandleConnected = (w3a: Web3Auth): Promise<void> => {
+		if (handlingConnectionRef.current) return handlingConnectionRef.current;
+		if (userRef.current) return Promise.resolve();
+		const p = (async () => {
+			try {
+				await handleConnectedProvider(w3a, w3a.connection);
+			} catch (err) {
+				console.error("[Web3Auth] handle connected failed:", err);
+			} finally {
+				setIsLoggingIn(false);
+				handlingConnectionRef.current = null;
+			}
+		})();
+		handlingConnectionRef.current = p;
+		return p;
+	};
+
 	const handleConnectedProvider = async (w3a: Web3Auth, activeConnection?: Connection | null) => {
-		const provider = activeConnection?.ethereumProvider ?? w3a.connection?.ethereumProvider;
+		const provider: any = activeConnection?.ethereumProvider ?? w3a.connection?.ethereumProvider ?? (w3a as any).provider;
 		if (!provider) return;
 
 		const suiKey = (await provider
@@ -250,15 +341,41 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 	const login = async () => {
 		const activeW3a = web3auth || web3authRef.current;
 		if (!activeW3a) return;
+		setIsLoggingIn(true);
 		try {
-			const connection = await activeW3a.connect();
-			if (!connection?.ethereumProvider && !activeW3a.connection?.ethereumProvider) {
-				throw new Error("Login failed");
+			let connection: Connection | null = null;
+			try {
+				connection = await activeW3a.connectTo(WALLET_CONNECTORS.AUTH, {
+					authConnection: AUTH_CONNECTION.GOOGLE,
+					authConnectionId: "jelajahsinjai",
+				} as any);
+			} catch (e) {
+				console.warn("[Web3Auth] connectTo failed, fallback to connect():", e);
+				connection = await activeW3a.connect();
 			}
-			await handleConnectedProvider(activeW3a, connection);
+			if (connection || activeW3a.connected) {
+				await safeHandleConnected(activeW3a);
+			}
 		} catch (error) {
 			console.error("Login error:", error);
+		} finally {
+			setIsLoggingIn(false);
 		}
+	};
+
+	const resetAuthSession = async () => {
+		const activeW3a = web3auth || web3authRef.current;
+		try {
+			if (activeW3a?.connected) await activeW3a.logout();
+		} catch {}
+		clearWeb3AuthStorage();
+		try {
+			document.querySelectorAll('[id^="auth-iframe"], [id^="w3a-"]').forEach((el) => el.remove());
+		} catch {}
+		userRef.current = null;
+		setUser(null);
+		setWalletKeypair(undefined);
+		window.location.replace(window.location.origin + window.location.pathname);
 	};
 
 	const logout = async () => {
@@ -278,6 +395,8 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 				walletKeypair,
 				login,
 				logout,
+				resetAuthSession,
+				isLoggingIn,
 				getFreshJwt,
 				authFetch,
 				isAuthenticated: !!user,

@@ -14,7 +14,9 @@ interface NavbarProps {
 }
 
 export default function Navbar({ onLogout }: NavbarProps) {
-	const { user, login, logout, isAuthenticated, isInitializing } = useGoogleUser();
+	const { user, login, logout, isAuthenticated, isInitializing, isLoggingIn, resetAuthSession } = useGoogleUser();
+	const busy = isInitializing || isLoggingIn;
+	const [showReset, setShowReset] = useState(false);
 	const { lang, t, changeLanguage } = useLanguage();
 	const [mounted, setMounted] = useState(false);
 	const [copied, setCopied] = useState(false);
@@ -35,6 +37,15 @@ export default function Navbar({ onLogout }: NavbarProps) {
 	useEffect(() => {
 		setMounted(true);
 	}, []);
+
+	useEffect(() => {
+		if (!busy) {
+			setShowReset(false);
+			return;
+		}
+		const timer = setTimeout(() => setShowReset(true), 10000);
+		return () => clearTimeout(timer);
+	}, [busy]);
 
 	const handleLogout = () => {
 		if (onLogout) {
@@ -210,18 +221,26 @@ export default function Navbar({ onLogout }: NavbarProps) {
 						<div className="flex items-center">
 							<button 
 								onClick={() => login()}
-								disabled={isInitializing}
+								disabled={busy}
 								className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-full font-bold text-sm shadow-md transition-all active:scale-95 flex items-center gap-2 disabled:opacity-50 disabled:cursor-wait"
 							>
-								{isInitializing ? (
+								{busy ? (
 									<Loader2 className="w-4 h-4 animate-spin" />
 								) : (
 									<svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
 										<path d="M12.48 10.92v3.28h7.84c-.24 1.84-.908 3.152-1.928 4.176-1.228 1.228-3.14 2.56-6.4 2.56-5.116 0-9.28-4.148-9.28-9.272s4.164-9.272 9.28-9.272c2.796 0 4.92 1.108 6.42 2.52l2.308-2.308C18.86 1.056 16.03 0 12.48 0 5.868 0 .404 5.464.404 12s5.464 12 12.076 12c3.572 0 6.26-1.176 8.364-3.388 2.172-2.172 2.86-5.232 2.86-7.74 0-.636-.052-1.236-.148-1.76H12.48z"/>
 									</svg>
 								)}
-								<span>{isInitializing ? t.loading : t.masuk}</span>
+								<span>{busy ? t.loading : t.masuk}</span>
 							</button>
+							{showReset && (
+								<button
+									onClick={() => resetAuthSession()}
+									className="ml-2 text-[10px] font-bold text-red-500 underline"
+								>
+									Reset Login
+								</button>
+							)}
 						</div>
 					)}
 				</div>
