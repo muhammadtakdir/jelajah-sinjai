@@ -6,11 +6,13 @@ import { API_ENDPOINTS } from "@/lib/api";
 import { useAdmin } from "@/hooks/useAdmin";
 import { useGoogleUser } from "@/hooks/useGoogleUser";
 import { useCategories } from "@/hooks/useCategories";
-import { Camera, X, Loader2, MapPin, Plus } from "lucide-react";
+import { Camera, X, Loader2, MapPin, Plus, Image as ImageIcon } from "lucide-react";
 import { Lokasi } from "@/lib/types";
 import { validateContent, validateImageFile } from "@/lib/moderation";
 import { useLanguage } from "@/lib/LanguageContext";
 import LocationImage from "./LocationImage";
+import CameraModal from "./CameraModal";
+import { extractExifGps } from "@/lib/exifGps";
 
 interface AddLocationModalProps {
 	isOpen: boolean;
@@ -47,6 +49,7 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 	const [uploadingGallery, setUploadingGallery] = useState(false);
 	const [preview, setPreview] = useState("");
 	const [gpsError, setGpsError] = useState("");
+	const [cameraTarget, setCameraTarget] = useState<"main" | "gallery" | null>(null);
 
 	useEffect(() => {
 		if (isOpen) {
@@ -175,10 +178,7 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 		},
 	});
 
-	const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>, isGallery = false) => {
-		const file = e.target.files?.[0];
-		if (!file) return;
-
+	const uploadLocationFile = async (file: File, isGallery = false) => {
 		const fileCheck = validateImageFile(file);
 		if (!fileCheck.valid) {
 			alert(fileCheck.reason);
@@ -187,6 +187,21 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 		if (!user?.jwt) {
 			alert(t.login_first);
 			return;
+		}
+
+		if (!isGallery && !initialData) {
+			extractExifGps(file).then((coords) => {
+				if (!coords) return;
+				setFormData((prev) => {
+					const isDefaultCoord =
+						Math.abs(prev.latitude - -5.2255) < 0.0001 &&
+						Math.abs(prev.longitude - 120.2647) < 0.0001;
+					if (isDefaultCoord || gpsError) {
+						return { ...prev, latitude: coords.latitude, longitude: coords.longitude };
+					}
+					return prev;
+				});
+			});
 		}
 
 		if (!isGallery) {
@@ -222,6 +237,13 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 			setUploading(false);
 			setUploadingGallery(false);
 		}
+	};
+
+	const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, isGallery = false) => {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file) return;
+		uploadLocationFile(file, isGallery);
 	};
 
 	const removeGalleryItem = (idx: number) => {
@@ -344,27 +366,70 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 							<button type="button" onClick={getGPS} className="text-blue-600 font-bold underline">{t.refresh_gps}</button>
 						</div>
 						<div>
-							<label className="block text-sm font-medium text-gray-700 mb-1">{t.location_photo}</label>
-							<div onClick={() => fileInputRef.current?.click()} className="relative w-full h-32 border-2 border-dashed rounded-xl flex flex-col items-center justify-center cursor-pointer overflow-hidden">
-								{preview ? <img src={preview} className="w-full h-full object-cover" /> : <Camera className="text-gray-400" />}
-								{uploading && <Loader2 className="absolute animate-spin text-blue-600" />}
+							<label className="block text-sm font-medium text-gray-700 mb-1.5">{t.location_photo}</label>
+							{preview && (
+								<div className="relative w-full h-32 border rounded-xl overflow-hidden mb-2 bg-gray-50">
+									<img src={preview} alt="Preview" className="w-full h-full object-cover" />
+									{uploading && (
+										<div className="absolute inset-0 bg-black/40 flex items-center justify-center">
+											<Loader2 className="animate-spin text-white" />
+										</div>
+									)}
+								</div>
+							)}
+							<div className="grid grid-cols-2 gap-2">
+								<button
+									type="button"
+									disabled={uploading}
+									onClick={() => setCameraTarget("main")}
+									className="py-2.5 px-3 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+								>
+									<Camera size={15} />
+									<span>{t.ambil_kamera}</span>
+								</button>
+								<button
+									type="button"
+									disabled={uploading}
+									onClick={() => fileInputRef.current?.click()}
+									className="py-2.5 px-3 rounded-xl border border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-700 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+								>
+									<ImageIcon size={15} />
+									<span>{t.pilih_galeri}</span>
+								</button>
 							</div>
 							<input type="file" ref={fileInputRef} onChange={(e) => handleFileChange(e, false)} accept="image/*" className="hidden" />
 						</div>
 
 						<div>
-							<label className="block text-sm font-medium text-gray-700 mb-1">
+							<label className="block text-sm font-medium text-gray-700 mb-1.5">
 								{lang === 'id' ? "Galeri Foto Tambahan" : "Additional Photo Gallery"}
 							</label>
-							<div className="grid grid-cols-4 gap-2">
+							<div className="grid grid-cols-4 gap-2 mb-2">
 								{formData.galeri.map((url, idx) => (
 									<div key={idx} className="relative aspect-square rounded-lg overflow-hidden border">
 										<LocationImage src={url} alt="Gallery Item" className="w-full h-full object-cover" />
 										<button type="button" onClick={() => removeGalleryItem(idx)} className="absolute top-0.5 right-0.5 bg-red-600 text-white rounded-full p-1"><X size={10} /></button>
 									</div>
 								))}
-								<button type="button" disabled={uploadingGallery} onClick={() => galleryInputRef.current?.click()} className="aspect-square border-2 border-dashed rounded-lg flex flex-col items-center justify-center text-gray-400">
-									{uploadingGallery ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus size={16} />}
+							</div>
+							<div className="grid grid-cols-2 gap-2">
+								<button
+									type="button"
+									disabled={uploadingGallery}
+									onClick={() => setCameraTarget("gallery")}
+									className="py-2 px-3 rounded-xl border border-blue-200 bg-blue-50/60 hover:bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+								>
+									<Camera size={14} />
+									<span>{t.ambil_kamera}</span>
+								</button>
+								<button
+									type="button"
+									disabled={uploadingGallery}
+									onClick={() => galleryInputRef.current?.click()}
+									className="py-2 px-3 rounded-xl border border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-700 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+								>
+									{uploadingGallery ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus size={14} />}
+									<span>{t.pilih_galeri}</span>
 								</button>
 							</div>
 							<input type="file" ref={galleryInputRef} onChange={(e) => handleFileChange(e, true)} accept="image/*" className="hidden" />
@@ -379,6 +444,16 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 					</form>
 				)}
 			</div>
+
+			<CameraModal
+				isOpen={cameraTarget !== null}
+				onClose={() => setCameraTarget(null)}
+				onCapture={(file) => {
+					const isGal = cameraTarget === "gallery";
+					uploadLocationFile(file, isGal);
+				}}
+				title={t.location_photo}
+			/>
 		</div>
 	);
 }

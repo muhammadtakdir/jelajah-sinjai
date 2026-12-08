@@ -20,6 +20,7 @@ import DescriptionWithLinks from "@/components/DescriptionWithLinks";
 import LeaderboardModal from "@/components/LeaderboardModal";
 import SendReceiveModal from "@/components/SendReceiveModal";
 import AduanSection from "@/components/AduanSection";
+import CameraModal from "@/components/CameraModal";
 import { ArrowUpRight, ArrowDownLeft } from "lucide-react";
 import { sanitizeImageUrl, validateContent, validateImageFile } from "@/lib/moderation";
 import { fetchSuiBalanceGrpc, fetchUserAssetsGrpc } from "@/lib/suiClient";
@@ -437,12 +438,10 @@ export default function Home() {
 	});
 	const [uploadingCheckIn, setUploadingCheckIn] = useState(false);
 	const [checkInPreview, setCheckInPreview] = useState("");
+	const [isCheckInCameraOpen, setIsCheckInCameraOpen] = useState(false);
 	const checkInFileRef = useRef<HTMLInputElement>(null);
 
-	const handleCheckInPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-		const file = e.target.files?.[0];
-		if (!file) return;
-
+	const uploadCheckInFile = async (file: File) => {
 		const fileCheck = validateImageFile(file);
 		if (!fileCheck.valid) {
 			alert(fileCheck.reason);
@@ -475,6 +474,13 @@ export default function Home() {
 		} finally {
 			setUploadingCheckIn(false);
 		}
+	};
+
+	const handleCheckInPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file) return;
+		uploadCheckInFile(file);
 	};
 
 	// Automatically get location when switching to checkin tab
@@ -2097,23 +2103,35 @@ export default function Home() {
 						</div>
 
 						<div className="space-y-4">
-							<div 
-								onClick={() => checkInFileRef.current?.click()}
-								className="relative w-full h-48 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center cursor-pointer hover:bg-gray-50 transition-all overflow-hidden"
-							>
-								{checkInPreview ? (
-									<>
-										<img src={checkInPreview} alt="Preview" className="w-full h-full object-cover" />
-										<div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity">
-											<Camera className="text-white" size={32} />
+							{checkInPreview && (
+								<div className="relative w-full h-44 border rounded-2xl overflow-hidden bg-gray-50">
+									<img src={checkInPreview} alt="Preview" className="w-full h-full object-cover" />
+									{uploadingCheckIn && (
+										<div className="absolute inset-0 bg-black/40 flex items-center justify-center">
+											<Loader2 className="animate-spin text-white" size={24} />
 										</div>
-									</>
-								) : (
-									<>
-										{uploadingCheckIn ? <Loader2 className="animate-spin text-blue-600" /> : <Camera className="text-gray-400 mb-2" size={32} />}
-										<p className="text-sm text-gray-500 font-medium">{uploadingCheckIn ? t.uploading : t.choose_photo}</p>
-									</>
-								)}
+									)}
+								</div>
+							)}
+							<div className="grid grid-cols-2 gap-2">
+								<button
+									type="button"
+									disabled={uploadingCheckIn}
+									onClick={() => setIsCheckInCameraOpen(true)}
+									className="py-3 px-3 rounded-2xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+								>
+									<Camera size={16} />
+									<span>{t.ambil_kamera}</span>
+								</button>
+								<button
+									type="button"
+									disabled={uploadingCheckIn}
+									onClick={() => checkInFileRef.current?.click()}
+									className="py-3 px-3 rounded-2xl border border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-700 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+								>
+									<ImageIcon size={16} />
+									<span>{t.pilih_galeri}</span>
+								</button>
 							</div>
 							<input type="file" ref={checkInFileRef} onChange={handleCheckInPhoto} accept="image/*" className="hidden" />
 
@@ -2139,6 +2157,14 @@ export default function Home() {
 					</div>
 				</div>
 			)}
+
+			{/* Camera Modal for Check-In */}
+			<CameraModal
+				isOpen={isCheckInCameraOpen}
+				onClose={() => setIsCheckInCameraOpen(false)}
+				onCapture={(file) => uploadCheckInFile(file)}
+				title={t.checkin}
+			/>
 
 			{/* Full Screen Photo Viewer */}
 			{viewPhotoUrl && (

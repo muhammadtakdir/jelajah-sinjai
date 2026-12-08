@@ -245,7 +245,21 @@ export const translations = {
 		grafik_per_kategori: "Grafik Aduan per Kategori",
 		tabel_rekap_opd: "Tabel Rekapitulasi per OPD / Instansi",
 		tabel_rekap_kategori: "Tabel Rekapitulasi per Kategori",
-		unduh_csv: "Unduh Rekap CSV"
+		unduh_csv: "Unduh Rekap CSV",
+		ambil_kamera: "Ambil Kamera",
+		pilih_galeri: "Pilih Galeri",
+		gunakan_foto: "Gunakan Foto",
+		ulangi_foto: "Ulangi",
+		ganti_kamera: "Putar Kamera",
+		kamera_bawaan_hp: "Kamera Bawaan Perangkat",
+		lokasi_aduan_label: "Titik Lokasi Kejadian (Opsional)",
+		ambil_lokasi_gps: "Ambil GPS Saat Ini",
+		hapus_lokasi: "Hapus Lokasi",
+		sumber_lokasi_foto: "Terdeteksi dari Foto",
+		sumber_lokasi_kamera: "Diambil dari Kamera",
+		sumber_lokasi_gps: "GPS Perangkat",
+		foto_tanpa_gps_hint: "Foto galeri ini tidak memiliki metadata GPS. Anda dapat menekan 'Ambil GPS Saat Ini' bila sedang berada di lokasi.",
+		lihat_lokasi_aduan: "Lihat Titik Lokasi"
 	},
 	en: {
 		home: "Home",
@@ -491,6 +505,20 @@ export const translations = {
 		grafik_per_kategori: "Reports Chart by Category",
 		tabel_rekap_opd: "Recap Table by OPD / Agency",
 		tabel_rekap_kategori: "Recap Table by Category",
-		unduh_csv: "Download Recap CSV"
+		unduh_csv: "Download Recap CSV",
+		ambil_kamera: "Take Photo",
+		pilih_galeri: "From Gallery",
+		gunakan_foto: "Use Photo",
+		ulangi_foto: "Retake",
+		ganti_kamera: "Switch Camera",
+		kamera_bawaan_hp: "Native Device Camera",
+		lokasi_aduan_label: "Incident Location (Optional)",
+		ambil_lokasi_gps: "Use Current GPS",
+		hapus_lokasi: "Remove Location",
+		sumber_lokasi_foto: "Detected from Photo",
+		sumber_lokasi_kamera: "Captured via Camera",
+		sumber_lokasi_gps: "Device GPS",
+		foto_tanpa_gps_hint: "This gallery photo has no GPS metadata. Tap 'Use Current GPS' if you are at the location.",
+		lihat_lokasi_aduan: "View Location"
 	}
 };

@@ -62,6 +62,9 @@ export interface Aduan {
 	foto?: string | null;
 	status: "baru" | "diproses" | "selesai" | string;
 	isAnonymous?: boolean;
+	latitude?: number | null;
+	longitude?: number | null;
+	lokasiSumber?: "foto" | "kamera" | "gps" | string | null;
 	instansi?: string | null;
 	tanggapan?: string | null;
 	fotoTindakLanjut?: string | null;

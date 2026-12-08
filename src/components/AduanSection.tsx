@@ -44,6 +44,9 @@ import {
 	validateContent,
 	validateImageFile,
 } from "@/lib/moderation";
+import { extractExifGps, getCurrentDeviceGps } from "@/lib/exifGps";
+import CameraModal from "./CameraModal";
+import { MapPin, Image as ImageIcon, Navigation, ExternalLink } from "lucide-react";
 
 function resolveUploadUrl(src?: string | null) {
 	return sanitizeImageUrl(src);
@@ -137,6 +140,14 @@ export default function AduanSection() {
 	const [fotoUrl, setFotoUrl] = useState("");
 	const [fotoPreview, setFotoPreview] = useState("");
 	const [uploadingFoto, setUploadingFoto] = useState(false);
+	const [aduanCoords, setAduanCoords] = useState<{
+		latitude: number;
+		longitude: number;
+		sumber: "foto" | "kamera" | "gps";
+	} | null>(null);
+	const [detectingLocation, setDetectingLocation] = useState(false);
+	const [noExifHint, setNoExifHint] = useState(false);
+	const [isCreateCameraOpen, setIsCreateCameraOpen] = useState(false);
 
 	// Comments & Lightbox
 	const [commentInputs, setCommentInputs] = useState<Record<number, string>>({});
@@ -152,6 +163,7 @@ export default function AduanSection() {
 	const [followUpFotoUrl, setFollowUpFotoUrl] = useState<string>("");
 	const [followUpFotoPreview, setFollowUpFotoPreview] = useState<string>("");
 	const [uploadingFollowUpFoto, setUploadingFollowUpFoto] = useState(false);
+	const [isFollowUpCameraOpen, setIsFollowUpCameraOpen] = useState(false);
 	const followUpFileInputRef = useRef<HTMLInputElement>(null);
 
 	// Admin OPD Management Modal
@@ -243,6 +255,9 @@ export default function AduanSection() {
 					isi: isi.trim(),
 					foto: fotoUrl || null,
 					isAnonymous,
+					latitude: aduanCoords?.latitude ?? null,
+					longitude: aduanCoords?.longitude ?? null,
+					lokasiSumber: aduanCoords?.sumber ?? null,
 				}),
 			});
 			const data = await res.json();
@@ -255,6 +270,8 @@ export default function AduanSection() {
 			setIsAnonymous(true);
 			setFotoUrl("");
 			setFotoPreview("");
+			setAduanCoords(null);
+			setNoExifHint(false);
 			setKategori(ADUAN_CATEGORIES[0]);
 			setIsCreateOpen(false);
 			alert(t.aduan_success);
@@ -470,9 +487,7 @@ export default function AduanSection() {
 		}
 	};
 
-	const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-		const file = e.target.files?.[0];
-		if (!file) return;
+	const processAduanFile = async (file: File, origin: "gallery" | "camera") => {
 		setUploadingFoto(true);
 		uploadProtectedImage(
 			file,
@@ -484,11 +499,53 @@ export default function AduanSection() {
 			},
 			() => setUploadingFoto(false)
 		);
+
+		setDetectingLocation(true);
+		setNoExifHint(false);
+		try {
+			const exifCoords = await extractExifGps(file);
+			if (exifCoords) {
+				setAduanCoords({ ...exifCoords, sumber: "foto" });
+				return;
+			}
+			if (origin === "camera") {
+				const liveGps = await getCurrentDeviceGps();
+				if (liveGps) {
+					setAduanCoords({ ...liveGps, sumber: "kamera" });
+					return;
+				}
+			}
+			if (!aduanCoords) {
+				setNoExifHint(true);
+			}
+		} finally {
+			setDetectingLocation(false);
+		}
 	};
 
-	const handleFollowUpPhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+	const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
 		const file = e.target.files?.[0];
+		e.target.value = "";
 		if (!file) return;
+		processAduanFile(file, "gallery");
+	};
+
+	const handleManualDeviceGps = async () => {
+		setDetectingLocation(true);
+		setNoExifHint(false);
+		try {
+			const coords = await getCurrentDeviceGps();
+			if (!coords) {
+				alert(t.gps_error);
+				return;
+			}
+			setAduanCoords({ ...coords, sumber: "gps" });
+		} finally {
+			setDetectingLocation(false);
+		}
+	};
+
+	const processFollowUpFile = (file: File) => {
 		setUploadingFollowUpFoto(true);
 		uploadProtectedImage(
 			file,
@@ -500,6 +557,13 @@ export default function AduanSection() {
 			},
 			() => setUploadingFollowUpFoto(false)
 		);
+	};
+
+	const handleFollowUpPhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file) return;
+		processFollowUpFile(file);
 	};
 
 	const openCreateModal = () => {
@@ -950,6 +1014,35 @@ export default function AduanSection() {
 													{formatDateTime(aduan.createdAt)}
 												</span>
 											</div>
+
+											{typeof aduan.latitude === "number" &&
+												typeof aduan.longitude === "number" && (
+													<div className="mb-3">
+														<a
+															href={`https://www.google.com/maps?q=${aduan.latitude},${aduan.longitude}`}
+															target="_blank"
+															rel="noopener noreferrer"
+															className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50/80 hover:bg-blue-100 border border-blue-100 px-3 py-1 rounded-full transition-colors"
+														>
+															<MapPin size={12} />
+															<span>
+																{t.lihat_lokasi_aduan} ({aduan.latitude.toFixed(4)},{" "}
+																{aduan.longitude.toFixed(4)})
+															</span>
+															{aduan.lokasiSumber && (
+																<span className="text-[10px] text-blue-500 font-bold">
+																	•{" "}
+																	{aduan.lokasiSumber === "foto"
+																		? t.sumber_lokasi_foto
+																		: aduan.lokasiSumber === "kamera"
+																		? t.sumber_lokasi_kamera
+																		: t.sumber_lokasi_gps}
+																</span>
+															)}
+															<ExternalLink size={10} />
+														</a>
+													</div>
+												)}
 
 											{/* 3-Stage Progress Timeline */}
 											<div className="grid grid-cols-3 gap-2 bg-slate-50/90 border border-slate-100 rounded-2xl p-3 mb-4 text-[11px]">
@@ -1762,29 +1855,44 @@ export default function AduanSection() {
 										</button>
 									)}
 								</div>
-								<div
-									onClick={() => fileInputRef.current?.click()}
-									className="relative w-full h-36 border-2 border-dashed border-gray-200 rounded-2xl flex flex-col items-center justify-center cursor-pointer hover:bg-gray-50 transition-all overflow-hidden"
-								>
-									{fotoPreview ? (
+
+								{fotoPreview && (
+									<div className="relative w-full h-36 border border-gray-200 rounded-2xl overflow-hidden mb-2.5 bg-gray-50">
 										<img
 											src={fotoPreview}
 											alt="Preview"
 											className="w-full h-full object-cover"
 										/>
-									) : (
-										<>
-											{uploadingFoto ? (
-												<Loader2 className="animate-spin text-blue-600 mb-2" />
-											) : (
-												<Camera className="text-gray-400 mb-2" size={28} />
-											)}
-											<p className="text-xs text-gray-500 font-medium">
-												{uploadingFoto ? t.uploading : t.choose_photo}
-											</p>
-										</>
-									)}
+										{uploadingFoto && (
+											<div className="absolute inset-0 bg-black/40 flex items-center justify-center text-white text-xs font-bold gap-2">
+												<Loader2 className="animate-spin" size={18} />
+												<span>{t.uploading}</span>
+											</div>
+										)}
+									</div>
+								)}
+
+								<div className="grid grid-cols-2 gap-2">
+									<button
+										type="button"
+										disabled={uploadingFoto}
+										onClick={() => setIsCreateCameraOpen(true)}
+										className="py-3 px-3 rounded-2xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+									>
+										<Camera size={15} />
+										<span>{t.ambil_kamera}</span>
+									</button>
+									<button
+										type="button"
+										disabled={uploadingFoto}
+										onClick={() => fileInputRef.current?.click()}
+										className="py-3 px-3 rounded-2xl border border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+									>
+										<ImageIcon size={15} />
+										<span>{t.pilih_galeri}</span>
+									</button>
 								</div>
+
 								<input
 									ref={fileInputRef}
 									type="file"
@@ -1792,6 +1900,69 @@ export default function AduanSection() {
 									onChange={handlePhotoChange}
 									className="hidden"
 								/>
+							</div>
+
+							{/* Titik Lokasi Kejadian (Otomatis dari EXIF Foto / GPS Kamera) */}
+							<div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
+								<div className="flex items-center justify-between gap-2">
+									<span className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
+										<MapPin size={14} className="text-blue-600" />
+										<span>{t.lokasi_aduan_label}</span>
+									</span>
+									{aduanCoords && (
+										<button
+											type="button"
+											onClick={() => setAduanCoords(null)}
+											className="text-[11px] font-bold text-red-500 hover:underline"
+										>
+											{t.hapus_lokasi}
+										</button>
+									)}
+								</div>
+
+								{detectingLocation ? (
+									<div className="flex items-center gap-2 text-xs text-blue-600 font-medium py-1">
+										<Loader2 size={14} className="animate-spin" />
+										<span>{t.loading} GPS...</span>
+									</div>
+								) : aduanCoords ? (
+									<div className="bg-white border border-blue-100 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+										<div>
+											<p className="font-mono font-bold text-gray-800">
+												{aduanCoords.latitude.toFixed(6)}, {aduanCoords.longitude.toFixed(6)}
+											</p>
+											<span className="inline-block mt-0.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
+												{aduanCoords.sumber === "foto"
+													? t.sumber_lokasi_foto
+													: aduanCoords.sumber === "kamera"
+													? t.sumber_lokasi_kamera
+													: t.sumber_lokasi_gps}
+											</span>
+										</div>
+										<a
+											href={`https://www.google.com/maps?q=${aduanCoords.latitude},${aduanCoords.longitude}`}
+											target="_blank"
+											rel="noopener noreferrer"
+											className="text-blue-600 font-bold hover:underline inline-flex items-center gap-1"
+										>
+											<ExternalLink size={12} /> Peta
+										</a>
+									</div>
+								) : noExifHint ? (
+									<p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-2 leading-relaxed">
+										{t.foto_tanpa_gps_hint}
+									</p>
+								) : null}
+
+								<button
+									type="button"
+									disabled={detectingLocation}
+									onClick={handleManualDeviceGps}
+									className="w-full py-2 px-3 rounded-xl border border-gray-200 bg-white hover:bg-gray-100 text-gray-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+								>
+									<Navigation size={13} className="text-blue-600" />
+									<span>{t.ambil_lokasi_gps}</span>
+								</button>
 							</div>
 
 							<button
@@ -1966,29 +2137,41 @@ export default function AduanSection() {
 										</button>
 									)}
 								</div>
-								<div
-									onClick={() => followUpFileInputRef.current?.click()}
-									className="relative w-full h-36 border-2 border-dashed border-gray-200 rounded-2xl flex flex-col items-center justify-center cursor-pointer hover:bg-gray-50 transition-all overflow-hidden"
-								>
-									{followUpFotoPreview ? (
+								{followUpFotoPreview && (
+									<div className="relative w-full h-36 border border-gray-200 rounded-2xl overflow-hidden mb-2.5 bg-gray-50">
 										<img
 											src={followUpFotoPreview}
 											alt="Preview Sesudah"
 											className="w-full h-full object-cover"
 											referrerPolicy="no-referrer"
 										/>
-									) : (
-										<>
-											{uploadingFollowUpFoto ? (
-												<Loader2 className="animate-spin text-blue-600 mb-2" />
-											) : (
-												<Camera className="text-gray-400 mb-2" size={26} />
-											)}
-											<p className="text-xs text-gray-500 font-medium">
-												{uploadingFollowUpFoto ? t.uploading : t.choose_photo}
-											</p>
-										</>
-									)}
+										{uploadingFollowUpFoto && (
+											<div className="absolute inset-0 bg-black/40 flex items-center justify-center text-white text-xs font-bold gap-2">
+												<Loader2 className="animate-spin" size={18} />
+												<span>{t.uploading}</span>
+											</div>
+										)}
+									</div>
+								)}
+								<div className="grid grid-cols-2 gap-2">
+									<button
+										type="button"
+										disabled={uploadingFollowUpFoto}
+										onClick={() => setIsFollowUpCameraOpen(true)}
+										className="py-2.5 px-3 rounded-2xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+									>
+										<Camera size={15} />
+										<span>{t.ambil_kamera}</span>
+									</button>
+									<button
+										type="button"
+										disabled={uploadingFollowUpFoto}
+										onClick={() => followUpFileInputRef.current?.click()}
+										className="py-2.5 px-3 rounded-2xl border border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+									>
+										<ImageIcon size={15} />
+										<span>{t.pilih_galeri}</span>
+									</button>
 								</div>
 								<input
 									ref={followUpFileInputRef}
@@ -2131,6 +2314,20 @@ export default function AduanSection() {
 					</div>
 				</div>
 			)}
+
+			{/* Camera Modals */}
+			<CameraModal
+				isOpen={isCreateCameraOpen}
+				onClose={() => setIsCreateCameraOpen(false)}
+				onCapture={(file) => processAduanFile(file, "camera")}
+				title={t.foto_aduan}
+			/>
+			<CameraModal
+				isOpen={isFollowUpCameraOpen}
+				onClose={() => setIsFollowUpCameraOpen(false)}
+				onCapture={(file) => processFollowUpFile(file)}
+				title={t.foto_penyelesaian}
+			/>
 
 			{/* Photo Lightbox */}
 			{lightboxUrl && (

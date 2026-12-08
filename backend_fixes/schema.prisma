@@ -160,6 +160,9 @@ model Aduan {
   foto             String?
   status           String         @default("baru") // baru, diproses, selesai
   isAnonymous      Boolean        @default(false)
+  latitude         Float?         // Titik koordinat lokasi aduan (opsional)
+  longitude        Float?         // Titik koordinat lokasi aduan (opsional)
+  lokasiSumber     String?        // "foto" | "kamera" | "gps"
   instansi         String?        // Nama OPD / Instansi penanggung jawab
   tanggapan        String?        // Catatan tindak lanjut / penyelesaian resmi instansi
   fotoTindakLanjut String?        // URL /uploads/... bukti foto penanganan (Sesudah)

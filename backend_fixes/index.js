@@ -1724,6 +1724,9 @@ function serializeAduan(aduan, viewerUser) {
     foto: sanitizeMediaUrl(aduan.foto),
     status: aduan.status,
     isAnonymous: Boolean(aduan.isAnonymous),
+    latitude: typeof aduan.latitude === 'number' && Number.isFinite(aduan.latitude) ? aduan.latitude : null,
+    longitude: typeof aduan.longitude === 'number' && Number.isFinite(aduan.longitude) ? aduan.longitude : null,
+    lokasiSumber: aduan.lokasiSumber || null,
     instansi: aduan.instansi || null,
     tanggapan: aduan.tanggapan ? redactPII(aduan.tanggapan) : null,
     fotoTindakLanjut: sanitizeMediaUrl(aduan.fotoTindakLanjut),
@@ -2030,7 +2033,7 @@ app.get('/api/aduan', optionalAuthenticateJWT, async (req, res) => {
 
 app.post('/api/aduan', authenticateJWT, writeLimiter, async (req, res) => {
   try {
-    const { kategori, isi, foto, isAnonymous } = req.body;
+    const { kategori, isi, foto, isAnonymous, latitude, longitude, lokasiSumber } = req.body;
     const isiCheck = validateServerContent(isi, 2000, false);
     if (!isiCheck.valid) {
       return res.status(400).json({ error: isiCheck.error });
@@ -2041,13 +2044,44 @@ app.post('/api/aduan', authenticateJWT, writeLimiter, async (req, res) => {
     const isiSafe = redactPII(isiCheck.clean);
     const fotoClean = sanitizeMediaUrl(foto);
 
+    let validLat = null;
+    let validLng = null;
+    let validSumber = null;
+    if (
+      latitude !== undefined &&
+      latitude !== null &&
+      latitude !== '' &&
+      longitude !== undefined &&
+      longitude !== null &&
+      longitude !== ''
+    ) {
+      const parsedLat = Number(latitude);
+      const parsedLng = Number(longitude);
+      if (
+        Number.isFinite(parsedLat) &&
+        Number.isFinite(parsedLng) &&
+        parsedLat >= -90 &&
+        parsedLat <= 90 &&
+        parsedLng >= -180 &&
+        parsedLng <= 180 &&
+        !(parsedLat === 0 && parsedLng === 0)
+      ) {
+        validLat = Number(parsedLat.toFixed(6));
+        validLng = Number(parsedLng.toFixed(6));
+        validSumber = ['foto', 'kamera', 'gps'].includes(lokasiSumber) ? lokasiSumber : 'gps';
+      }
+    }
+
     const aduan = await prisma.aduan.create({
       data: {
         userId: req.user.id,
         kategori,
         isi: isiSafe,
         foto: fotoClean,
-        isAnonymous: Boolean(isAnonymous)
+        isAnonymous: Boolean(isAnonymous),
+        latitude: validLat,
+        longitude: validLng,
+        lokasiSumber: validSumber
       },
       include: {
         user: { select: { nama: true } },

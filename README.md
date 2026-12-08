@@ -22,7 +22,7 @@ Jelajah Sinjai adalah aplikasi pariwisata modern berbasis Web3 untuk Kabupaten S
 - **Smart Add Location:** Fitur deteksi duplikasi nama tempat otomatis sebelum mengusulkan lokasi baru.
 - **Leaderboard & Gamification:** Poin aktivitas dan Badge (Check-in Explorer, Location Explorer) untuk user teraktif.
 - **Sistem Notifikasi:** Broadcast pengumuman dan event wisata langsung dari Admin ke semua user.
-- **Aduan Masyarakat & Monitoring Publik:** Fitur pelaporan cepat keluhan warga (kategori *Layanan Publik*, *Sarana/Prasarana Umum*, *Kebersihan/Lingkungan*, dan *Kejadian*) beserta foto, tanggal aduan otomatis, kolom komentar publik, disposisi OPD penanggung jawab dinamis (pilih atau ketik baru untuk tersimpan permanen & dapat diedit admin), tracking detail **Sebelum vs Sesudah** (tanggapan resmi & foto bukti penanganan), serta dashboard **Monitoring & Rekap Publik** (grafik visual, tabel rekap per OPD/kategori, dan ekspor CSV).
+- **Aduan Masyarakat & Monitoring Publik:** Fitur pelaporan cepat keluhan warga (kategori *Layanan Publik*, *Sarana/Prasarana Umum*, *Kebersihan/Lingkungan*, dan *Kejadian*) beserta pemotretan langsung dari kamera maupun unggah galeri, deteksi lokasi otomatis dari metadata EXIF foto atau GPS kamera, tanggal aduan otomatis, kolom komentar publik, disposisi OPD penanggung jawab dinamis (pilih atau ketik baru untuk tersimpan permanen & dapat diedit admin), tracking detail **Sebelum vs Sesudah** (tanggapan resmi & foto bukti penanganan), serta dashboard **Monitoring & Rekap Publik** (grafik visual, tabel rekap per OPD/kategori, dan ekspor CSV).
 - **Multi-Bahasa (ID/EN):** Dukungan penuh Bahasa Indonesia dan Inggris.
 
 ## 🛠️ Tech Stack
