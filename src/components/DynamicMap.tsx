@@ -2,14 +2,16 @@
 
 import dynamic from "next/dynamic";
 import { useMemo } from "react";
+import { Lokasi } from "@/lib/types";
 import { Language } from "@/lib/translations";
 import { useLanguage } from "@/lib/LanguageContext";
 
 interface DynamicMapProps {
 	onCheckIn: (lokasiId: number, lat: number, lng: number) => void;
+	onViewDetail?: (lokasi: Lokasi) => void;
 }
 
-export default function DynamicMap({ onCheckIn }: DynamicMapProps) {
+export default function DynamicMap({ onCheckIn, onViewDetail }: DynamicMapProps) {
 	const { lang, t } = useLanguage();
 	const Map = useMemo(
 		() =>
@@ -20,5 +22,5 @@ export default function DynamicMap({ onCheckIn }: DynamicMapProps) {
 		[t.loading]
 	);
 
-	return <Map onCheckIn={onCheckIn} />;
+	return <Map onCheckIn={onCheckIn} onViewDetail={onViewDetail} />;
 }

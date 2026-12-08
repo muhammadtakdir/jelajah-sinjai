@@ -9,7 +9,6 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
-const jwksClient = require('jwks-rsa');
 
 // ==========================================
 // SUI SDK SETUP (SUI gRPC v2)
@@ -364,30 +363,111 @@ const ADMIN_SET_LOWER = new Set(ADMIN_GOOGLE_SUBS.map((s) => s.toLowerCase()));
 
 function isAdminRequest(req) {
   if (!req.googleUser) return false;
-  const sub = String(req.googleUser.sub || '').toLowerCase();
-  const email = String(req.googleUser.email || '').toLowerCase();
-  return Boolean((sub && ADMIN_SET_LOWER.has(sub)) || (email && ADMIN_SET_LOWER.has(email)));
+  const candidates = [
+    req.googleUser.sub,
+    req.googleUser.userId,
+    req.googleUser.verifierId,
+    req.googleUser.email,
+  ]
+    .filter((v) => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.trim().toLowerCase());
+  return candidates.some((c) => ADMIN_SET_LOWER.has(c));
 }
 
-const w3aClient = jwksClient({
-  jwksUri: 'https://api-auth.web3auth.io/jwks',
-  cache: true,
-  rateLimit: true,
-  jwksRequestsPerMinute: 5
-});
+const JWKS_URLS = [
+  'https://api.web3auth.io/citadel-service/.well-known/jwks.json',
+  'https://api-auth.web3auth.io/jwks',
+  'https://authjs.web3auth.io/jwks',
+  'https://api-develop.web3auth.io/citadel-service/.well-known/jwks.json',
+  'https://api-develop.web3auth.io/auth-service/jwks'
+];
 
-function getKey(header, callback){
-  w3aClient.getSigningKey(header.kid, function(err, key) {
-    if (err) return callback(err);
-    const signingKey = key.publicKey || key.rsaPublicKey;
-    callback(null, signingKey);
-  });
+const signingKeyCache = new Map();
+let lastJwksFetchAt = 0;
+let inFlightJwksPromise = null;
+
+async function refreshSigningKeys(force = false) {
+  if (inFlightJwksPromise) return inFlightJwksPromise;
+  if (!force && signingKeyCache.size > 0 && Date.now() - lastJwksFetchAt < 15_000) {
+    return;
+  }
+
+  inFlightJwksPromise = (async () => {
+    try {
+      const results = await Promise.allSettled(
+        JWKS_URLS.map(async (url) => {
+          const res = await fetch(url, {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(6000)
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+          return res.json();
+        })
+      );
+
+      let loadedCount = 0;
+      for (const r of results) {
+        if (r.status !== 'fulfilled' || !r.value || !Array.isArray(r.value.keys)) continue;
+        for (const jwk of r.value.keys) {
+          if (!jwk || !jwk.kid) continue;
+          try {
+            const pem = crypto
+              .createPublicKey({ key: jwk, format: 'jwk' })
+              .export({ type: 'spki', format: 'pem' });
+            signingKeyCache.set(jwk.kid, pem);
+            loadedCount++;
+          } catch (_) {}
+        }
+      }
+
+      if (loadedCount > 0) {
+        lastJwksFetchAt = Date.now();
+      }
+    } catch (e) {
+      console.error('[AUTH] JWKS refresh error:', e.message);
+    } finally {
+      inFlightJwksPromise = null;
+    }
+  })();
+
+  return inFlightJwksPromise;
+}
+
+refreshSigningKeys(true).catch(() => {});
+const jwksRefreshTimer = setInterval(() => {
+  refreshSigningKeys(true).catch(() => {});
+}, 4 * 3600 * 1000);
+if (typeof jwksRefreshTimer.unref === 'function') jwksRefreshTimer.unref();
+
+function getKey(header, callback) {
+  if (!header || !header.kid) {
+    return callback(new Error('Missing JWT kid'));
+  }
+  const cached = signingKeyCache.get(header.kid);
+  if (cached) {
+    return callback(null, cached);
+  }
+  refreshSigningKeys(false)
+    .then(() => {
+      const pem = signingKeyCache.get(header.kid);
+      if (pem) return callback(null, pem);
+      return callback(new Error(`Unable to find a signing key that matches '${header.kid}'`));
+    })
+    .catch((err) => callback(err));
+}
+
+function buildJwtCandidateSubs(decoded) {
+  return [...new Set(
+    [decoded.sub, decoded.userId, decoded.verifierId, decoded.email]
+      .filter((v) => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim())
+  )];
 }
 
 const authenticateJWT = async (req, res, next) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: "Token diperlukan" });
+    return res.status(401).json({ error: "Token diperlukan. Silakan login terlebih dahulu." });
   }
 
   const token = authHeader.slice(7).trim();
@@ -398,49 +478,47 @@ const authenticateJWT = async (req, res, next) => {
   jwt.verify(token, getKey, { algorithms: ['ES256', 'RS256'] }, async (err, decoded) => {
     if (err || !decoded || typeof decoded !== 'object') {
       console.error("[AUTH] JWT Verification Error:", err?.message || 'invalid payload');
-      return res.status(403).json({ error: "Sesi tidak valid atau telah berakhir" });
+      return res.status(403).json({ error: "Sesi tidak valid atau telah berakhir. Silakan login ulang." });
     }
 
-    // Priority: sub > verifierId > email
-    const sub = decoded.sub || decoded.verifierId || decoded.email;
-    if (!sub) {
+    const candidateSubs = buildJwtCandidateSubs(decoded);
+    if (candidateSubs.length === 0) {
       return res.status(403).json({ error: "Token tidak memiliki identitas pengguna" });
     }
 
     try {
+      const primarySub = candidateSubs[0];
       req.googleUser = {
-        sub: String(sub),
-        email: decoded.email ? String(decoded.email) : undefined,
+        sub: primarySub,
+        userId: typeof decoded.userId === 'string' ? decoded.userId.trim() : undefined,
+        verifierId: typeof decoded.verifierId === 'string' ? decoded.verifierId.trim() : undefined,
+        email: typeof decoded.email === 'string' ? decoded.email.trim() : undefined,
         name: sanitizeText(decoded.name || decoded.nickname || "Traveler", 80) || "Traveler"
       };
 
-      // Find user by current sub
-      let user = await prisma.user.findUnique({ where: { googleSub: req.googleUser.sub } });
+      // Cocokkan user berdasarkan seluruh klaim identitas terverifikasi (Web3Auth v9/v11)
+      let user = await prisma.user.findFirst({
+        where: { googleSub: { in: candidateSubs } },
+        orderBy: { id: 'asc' }
+      });
 
-      // LEGACY MIGRATION: Only match by verified email stored in googleSub (NEVER by display name)
-      if (!user && req.googleUser.email) {
-        user = await prisma.user.findFirst({
-          where: { googleSub: req.googleUser.email }
-        });
-
-        if (user) {
-          console.log(`[MIGRATION] Linking user ${user.id} from email googleSub to new sub`);
-          user = await prisma.user.update({
-            where: { id: user.id },
-            data: { googleSub: req.googleUser.sub }
-          });
-        }
-      }
-
-      // If still not found, create new user
       if (!user) {
         user = await prisma.user.create({
           data: {
-            googleSub: req.googleUser.sub,
+            googleSub: primarySub,
             nama: req.googleUser.name,
             suiAddress: null
           }
         });
+      } else if (!user.suiAddress && req.body && isValidSuiAddr(req.body.suiAddress)) {
+        const normalizedAddr = req.body.suiAddress.toLowerCase();
+        const owner = await prisma.user.findUnique({ where: { suiAddress: normalizedAddr } });
+        if (!owner) {
+          user = await prisma.user.update({
+            where: { id: user.id },
+            data: { suiAddress: normalizedAddr }
+          });
+        }
       }
 
       req.user = user;
@@ -472,21 +550,21 @@ const optionalAuthenticateJWT = (req, res, next) => {
     if (err || !decoded || typeof decoded !== 'object') {
       return next();
     }
-    const sub = decoded.sub || decoded.verifierId || decoded.email;
-    if (!sub) return next();
+    const candidateSubs = buildJwtCandidateSubs(decoded);
+    if (candidateSubs.length === 0) return next();
 
     try {
-      const subStr = String(sub);
-      const emailStr = decoded.email ? String(decoded.email) : undefined;
-      let user = await prisma.user.findUnique({ where: { googleSub: subStr } });
-      if (!user && emailStr) {
-        user = await prisma.user.findFirst({ where: { googleSub: emailStr } });
-      }
+      const user = await prisma.user.findFirst({
+        where: { googleSub: { in: candidateSubs } },
+        orderBy: { id: 'asc' }
+      });
       if (user) {
         req.user = user;
         req.googleUser = {
-          sub: subStr,
-          email: emailStr,
+          sub: candidateSubs[0],
+          userId: typeof decoded.userId === 'string' ? decoded.userId.trim() : undefined,
+          verifierId: typeof decoded.verifierId === 'string' ? decoded.verifierId.trim() : undefined,
+          email: typeof decoded.email === 'string' ? decoded.email.trim() : undefined,
           name: sanitizeText(decoded.name || decoded.nickname || "Traveler", 80) || "Traveler"
         };
       }
@@ -743,7 +821,7 @@ app.get('/api/lokasi', async (req, res) => {
   }
 });
 
-app.get('/api/lokasi/:id', async (req, res) => {
+app.get('/api/lokasi/:id', optionalAuthenticateJWT, async (req, res) => {
   try {
     const lokasiId = parsePositiveInt(req.params.id);
     if (!lokasiId) return res.status(400).json({ error: 'ID lokasi tidak valid' });
@@ -753,22 +831,68 @@ app.get('/api/lokasi/:id', async (req, res) => {
       include: {
         _count: { select: { likes: true, comments: true, checkIns: true } },
         owner: { select: { nama: true, suiAddress: true } },
-        likes: { include: { user: { select: { suiAddress: true } } } },
+        likes: { select: { userId: true, user: { select: { suiAddress: true } } } },
         comments: {
           where: { parentId: null, isHidden: false },
           orderBy: { waktu: 'desc' },
-          include: { user: { select: { nama: true } }, replies: { where: { isHidden: false }, include: { user: { select: { nama: true } } } } }
+          include: {
+            user: { select: { nama: true } },
+            replies: {
+              where: { isHidden: false },
+              orderBy: { waktu: 'asc' },
+              include: { user: { select: { nama: true } } }
+            }
+          }
         },
         checkIns: {
           where: { isHidden: false },
           orderBy: { waktu: 'desc' },
           take: 10,
-          include: { user: { select: { nama: true, suiAddress: true } }, likes: { include: { user: { select: { suiAddress: true } } } }, _count: { select: { likes: true } } }
+          include: {
+            user: { select: { nama: true, suiAddress: true } },
+            likes: { select: { userId: true, user: { select: { suiAddress: true } } } },
+            _count: { select: { likes: true } }
+          }
         }
       }
     });
     if (!lokasi) return res.status(404).json({ error: 'Lokasi tidak ditemukan' });
-    res.json(lokasi);
+
+    let pendingClaim = null;
+    if (req.user) {
+      pendingClaim = await prisma.claimRequest.findFirst({
+        where: { lokasiId, userId: req.user.id, status: 'pending' },
+        select: { id: true }
+      });
+    }
+
+    const viewerId = req.user ? req.user.id : null;
+    const isOwner = Boolean(viewerId && lokasi.ownerId === viewerId);
+    const isLikedByMe = Boolean(viewerId && lokasi.likes.some((l) => l.userId === viewerId));
+
+    const safePayload = {
+      ...lokasi,
+      isOwner,
+      isLikedByMe,
+      myClaimStatus: pendingClaim ? 'pending' : null,
+      likes: lokasi.likes.map((l) => ({ user: l.user })),
+      comments: lokasi.comments.map((cm) => ({
+        ...cm,
+        text: redactPII(cm.text),
+        replies: (cm.replies || []).map((rp) => ({
+          ...rp,
+          text: redactPII(rp.text),
+        })),
+      })),
+      checkIns: lokasi.checkIns.map((ci) => ({
+        ...ci,
+        komentar: ci.komentar ? redactPII(ci.komentar) : ci.komentar,
+        isLikedByMe: Boolean(viewerId && ci.likes.some((l) => l.userId === viewerId)),
+        likes: ci.likes.map((l) => ({ user: l.user })),
+      })),
+    };
+
+    res.json(safePayload);
   } catch (err) {
     return safeServerError(res, err, '[API] GET /api/lokasi/:id:');
   }
@@ -933,6 +1057,9 @@ app.post('/api/lokasi/:id/like', authenticateJWT, writeLimiter, async (req, res)
     const lokasiId = parsePositiveInt(req.params.id);
     if (!lokasiId) return res.status(400).json({ error: 'ID lokasi tidak valid' });
 
+    const lokasi = await prisma.lokasiWisata.findUnique({ where: { id: lokasiId }, select: { id: true } });
+    if (!lokasi) return res.status(404).json({ error: 'Lokasi tidak ditemukan' });
+
     const existing = await prisma.locationLike.findUnique({ where: { userId_lokasiId: { userId: req.user.id, lokasiId } } });
     if (existing) {
       await prisma.locationLike.delete({ where: { id: existing.id } });
@@ -953,12 +1080,28 @@ app.post('/api/lokasi/:id/comment', authenticateJWT, writeLimiter, async (req, r
     const lokasiId = parsePositiveInt(req.params.id);
     if (!lokasiId) return res.status(400).json({ error: 'ID lokasi tidak valid' });
 
+    const lokasi = await prisma.lokasiWisata.findUnique({ where: { id: lokasiId }, select: { id: true } });
+    if (!lokasi) return res.status(404).json({ error: 'Lokasi tidak ditemukan' });
+
     const contentCheck = validateServerContent(req.body.text, 1000, false);
     if (!contentCheck.valid) return res.status(400).json({ error: contentCheck.error });
+    const cleanText = redactPII(contentCheck.clean);
 
-    const parentId = req.body.parentId ? parsePositiveInt(req.body.parentId) : null;
+    let effectiveParentId = null;
+    if (req.body.parentId !== undefined && req.body.parentId !== null && req.body.parentId !== '') {
+      const requestedParentId = parsePositiveInt(req.body.parentId);
+      if (!requestedParentId) {
+        return res.status(400).json({ error: 'ID komentar induk tidak valid' });
+      }
+      const parentComment = await prisma.comment.findUnique({ where: { id: requestedParentId } });
+      if (!parentComment || parentComment.isHidden || parentComment.lokasiId !== lokasiId) {
+        return res.status(400).json({ error: 'Komentar induk tidak ditemukan pada lokasi ini' });
+      }
+      effectiveParentId = parentComment.parentId || parentComment.id;
+    }
+
     const comment = await prisma.comment.create({
-      data: { userId: req.user.id, lokasiId, text: contentCheck.clean, parentId },
+      data: { userId: req.user.id, lokasiId, text: cleanText, parentId: effectiveParentId },
       include: { user: { select: { nama: true } } }
     });
     await logActivity(req.user.id, "comment", { id: lokasiId });
@@ -973,6 +1116,9 @@ app.post('/api/checkin/:id/like', authenticateJWT, writeLimiter, async (req, res
     const checkInId = parsePositiveInt(req.params.id);
     if (!checkInId) return res.status(400).json({ error: 'ID check-in tidak valid' });
     const userId = req.user.id;
+
+    const targetCheckIn = await prisma.checkIn.findUnique({ where: { id: checkInId }, select: { id: true } });
+    if (!targetCheckIn) return res.status(404).json({ error: 'Aktivitas check-in tidak ditemukan' });
 
     const existing = await prisma.checkInLike.findUnique({
       where: { userId_checkInId: { userId, checkInId } }
@@ -1017,12 +1163,13 @@ app.post('/api/checkin', authenticateJWT, writeLimiter, async (req, res) => {
     const lokasi = await prisma.lokasiWisata.findUnique({ where: { id: lokasiId } });
     if (!lokasi) return res.status(404).json({ error: 'Lokasi tidak ditemukan' });
 
+    const safeKomentar = commentCheck.clean ? redactPII(commentCheck.clean) : null;
     const record = await prisma.checkIn.create({
-      data: { userId: req.user.id, lokasiId, fotoUser: fotoClean, komentar: commentCheck.clean || null }
+      data: { userId: req.user.id, lokasiId, fotoUser: fotoClean, komentar: safeKomentar }
     });
     await prisma.user.update({ where: { id: req.user.id }, data: { totalCheckIn: { increment: 1 } } });
 
-    await logActivity(req.user.id, "checkin", { location: lokasi.nama, comment: commentCheck.clean });
+    await logActivity(req.user.id, "checkin", { location: lokasi.nama, comment: safeKomentar || '' });
 
     if (req.user.passportObjectId) {
       addStampToPassport(req.user.passportObjectId, lokasi.id, lokasi.nama).catch((e) =>

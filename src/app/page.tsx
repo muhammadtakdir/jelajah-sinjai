@@ -24,8 +24,45 @@ import { ArrowUpRight, ArrowDownLeft } from "lucide-react";
 import { sanitizeImageUrl, validateContent, validateImageFile } from "@/lib/moderation";
 import { fetchSuiBalanceGrpc, fetchUserAssetsGrpc } from "@/lib/suiClient";
 
+async function readApiError(res: Response, fallback: string): Promise<string> {
+	try {
+		const data = await res.json();
+		if (data && typeof data.error === "string" && data.error.trim()) {
+			return data.error;
+		}
+	} catch {
+		// Abaikan jika respons bukan JSON
+	}
+	return fallback;
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+	try {
+		if (navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(text);
+			return true;
+		}
+	} catch {
+		// Gunakan fallback textarea di bawah
+	}
+	try {
+		const el = document.createElement("textarea");
+		el.value = text;
+		el.setAttribute("readonly", "");
+		el.style.position = "fixed";
+		el.style.opacity = "0";
+		document.body.appendChild(el);
+		el.select();
+		const ok = document.execCommand("copy");
+		document.body.removeChild(el);
+		return ok;
+	} catch {
+		return false;
+	}
+}
+
 export default function Home() {
-	const { user, isAuthenticated, logout } = useGoogleUser();
+	const { user, isAuthenticated, login, logout, authFetch } = useGoogleUser();
 	const { isAdmin } = useAdmin();
 	const { data: categories } = useCategories();
 	const { lang, t, changeLanguage } = useLanguage();
@@ -46,81 +83,75 @@ export default function Home() {
 
 	const claimMutation = useMutation({
 		mutationFn: async (id: number) => {
-			if (!user) throw new Error("Login required");
-			const res = await fetch(API_ENDPOINTS.LOKASI_CLAIM(id), {
+			if (!user) throw new Error(t.login_first);
+			const res = await authFetch(API_ENDPOINTS.LOKASI_CLAIM(id), {
 				method: "POST",
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				},
 				body: JSON.stringify({ suiAddress: user.suiAddress }),
 			});
-			const data = await res.json();
-			if (!res.ok) throw new Error(data.error || t.claim_error);
-			return data;
+			if (!res.ok) throw new Error(await readApiError(res, t.claim_error));
+			return res.json();
 		},
 		onSuccess: () => {
 			alert(t.claim_success);
 			queryClient.invalidateQueries({ queryKey: ["lokasiDetail"] });
+			queryClient.invalidateQueries({ queryKey: ["adminClaims"] });
 		},
-		onError: (err: any) => alert(err.message)
+		onError: (err: any) => alert(err?.message || t.claim_error)
 	});
 
 	const adminClaimMutation = useMutation({
 		mutationFn: async ({ id, status }: { id: number, status: 'approved' | 'rejected' }) => {
-			const res = await fetch(API_ENDPOINTS.ADMIN_CLAIM_UPDATE(id), {
+			const res = await authFetch(API_ENDPOINTS.ADMIN_CLAIM_UPDATE(id), {
 				method: "PATCH",
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				},
-				body: JSON.stringify({ 
-					status, 
+				body: JSON.stringify({
+					status,
 				}),
 			});
-			if (!res.ok) throw new Error("Gagal memproses klaim");
+			if (!res.ok) throw new Error(await readApiError(res, "Gagal memproses klaim"));
 			return res.json();
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["adminClaims"] });
 			queryClient.invalidateQueries({ queryKey: ["lokasi"] });
+			queryClient.invalidateQueries({ queryKey: ["lokasiDetail"] });
 			alert(t.status_klaim_diperbarui);
-		}
+		},
+		onError: (err: any) => alert(err?.message || t.gagal_admin_aksi)
 	});
 
 	const unclaimMutation = useMutation({
 		mutationFn: async (id: number) => {
-			if (!user) throw new Error("Login required");
-			const res = await fetch(API_ENDPOINTS.LOKASI_UNCLAIM(id), {
+			if (!user) throw new Error(t.login_first);
+			const res = await authFetch(API_ENDPOINTS.LOKASI_UNCLAIM(id), {
 				method: "POST",
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				}
 			});
-			const data = await res.json();
-			if (!res.ok) throw new Error(data.error || "Gagal melepas klaim");
-			return data;
+			if (!res.ok) throw new Error(await readApiError(res, "Gagal melepas klaim"));
+			return res.json();
 		},
 		onSuccess: () => {
 			alert(t.unclaim_success);
 			queryClient.invalidateQueries({ queryKey: ["lokasiDetail"] });
 			queryClient.invalidateQueries({ queryKey: ["lokasi"] });
 		},
-		onError: (err: any) => alert(err.message)
+		onError: (err: any) => alert(err?.message || "Gagal melepas klaim")
 	});
 
 	const { data: adminClaims } = useQuery({
 		queryKey: ["adminClaims"],
 		queryFn: async () => {
 			console.log("Fetching admin claims from:", API_ENDPOINTS.ADMIN_CLAIMS);
-			const res = await fetch(API_ENDPOINTS.ADMIN_CLAIMS, {
-				headers: {
-					"Authorization": `Bearer ${user?.jwt}`
-				}
-			});
+			const res = await authFetch(API_ENDPOINTS.ADMIN_CLAIMS);
 			if (!res.ok) {
-				const err = await res.json();
+				const err = await res.json().catch(() => ({}));
 				console.error("Fetch Claims Error:", err);
 				return [];
 			}
@@ -131,77 +162,76 @@ export default function Home() {
 
 	const likeMutation = useMutation({
 		mutationFn: async ({ id, type }: { id: number, type: 'lokasi' | 'checkin' }) => {
-			if (!user) throw new Error("Login required");
+			if (!user) throw new Error(t.login_first);
 			const url = type === 'lokasi' ? API_ENDPOINTS.LOKASI_LIKE(id) : API_ENDPOINTS.CHECKIN_LIKE(id);
-			const res = await fetch(url, {
+			const res = await authFetch(url, {
 				method: "POST",
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				},
 				body: JSON.stringify({ suiAddress: user.suiAddress }),
 			});
-			if (!res.ok) throw new Error("Error processing like");
+			if (!res.ok) throw new Error(await readApiError(res, "Gagal memproses Like"));
 			return res.json();
 		},
-		onSuccess: (_, variables) => {
-			if (variables.type === 'lokasi') {
-				queryClient.invalidateQueries({ queryKey: ["lokasiDetail", variables.id] });
-			} else {
-				queryClient.invalidateQueries({ queryKey: ["lokasiDetail"] });
-			}
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: ["lokasiDetail"] });
+		},
+		onError: (error: any) => {
+			alert(error?.message || "Gagal memproses Like");
 		}
 	});
 
 	const commentMutation = useMutation({
 		mutationFn: async ({ id, text, parentId }: { id: number, text: string, parentId?: number | null }) => {
-			if (!user) throw new Error("Login required");
+			if (!user) throw new Error(t.login_first);
 
 			// 1. Validate Content
 			const result = validateContent(text);
 			if (!result.valid) throw new Error(result.reason);
 
-			const res = await fetch(API_ENDPOINTS.LOKASI_COMMENT(id), {
+			const res = await authFetch(API_ENDPOINTS.LOKASI_COMMENT(id), {
 				method: "POST",
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				},
 				body: JSON.stringify({ suiAddress: user.suiAddress, text, parentId }),
 			});
-			if (!res.ok) throw new Error("Error sending comment");
+			if (!res.ok) throw new Error(await readApiError(res, "Gagal mengirim komentar"));
 			return res.json();
 		},
-		onSuccess: (_, variables) => {
-			queryClient.invalidateQueries({ queryKey: ["lokasiDetail", variables.id] });
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: ["lokasiDetail"] });
 			setCommentText("");
 			setReplyTo(null);
 		},
-		onError: (error) => {
-			alert(error.message);
+		onError: (error: any) => {
+			alert(error?.message || "Gagal mengirim komentar");
 		}
 	});
 
 	const moderationMutation = useMutation({
 		mutationFn: async ({ id, type, isHidden, method }: { id: number, type: 'comment' | 'checkin', isHidden?: boolean, method: 'PATCH' | 'DELETE' }) => {
 			const url = type === 'comment' ? API_ENDPOINTS.COMMENT_HIDE(id) : API_ENDPOINTS.CHECKIN_HIDE(id);
-			const res = await fetch(url, {
+			const res = await authFetch(url, {
 				method: method,
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				},
-				body: JSON.stringify({ 
-					isHidden, 
-					adminAddress: user?.suiAddress 
+				body: JSON.stringify({
+					isHidden,
+					adminAddress: user?.suiAddress
 				}),
 			});
-			if (!res.ok) throw new Error(t.gagal_moderasi);
+			if (!res.ok) throw new Error(await readApiError(res, t.gagal_moderasi));
 			return res.json();
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["lokasiDetail"] });
 			alert(t.konten_dimoderasi);
+		},
+		onError: (error: any) => {
+			alert(error?.message || t.gagal_moderasi);
 		}
 	});
 
@@ -263,22 +293,24 @@ export default function Home() {
 	const adminActionMutation = useMutation({
 		mutationFn: async ({ id, status, method }: { id: number, status?: number, method: "PATCH" | "DELETE" }) => {
 			const url = method === "DELETE" ? API_ENDPOINTS.LOKASI_DELETE(id) : API_ENDPOINTS.LOKASI_UPDATE(id);
-			const response = await fetch(url, {
+			const response = await authFetch(url, {
 				method: method,
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				},
-				body: JSON.stringify({ 
-					status, 
+				body: JSON.stringify({
+					status,
 				}),
 			});
-			if (!response.ok) throw new Error(t.gagal_admin_aksi);
+			if (!response.ok) throw new Error(await readApiError(response, t.gagal_admin_aksi));
 			return response.json();
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["lokasi"] });
 			alert(t.aksi_admin_berhasil);
+		},
+		onError: (err: any) => {
+			alert(err?.message || t.gagal_admin_aksi);
 		},
 	});
 
@@ -288,6 +320,48 @@ export default function Home() {
 	const [viewingLokasi, setViewingLokasi] = useState<Lokasi | null>(null);
 
 	const observerTarget = useRef<HTMLDivElement>(null);
+	const commentInputRef = useRef<HTMLInputElement>(null);
+	const deepLinkHandledRef = useRef(false);
+
+	useEffect(() => {
+		setReplyTo(null);
+		setCommentText("");
+	}, [viewingLokasi?.id]);
+
+	const handleSelectReply = (commentRootId: number, authorName: string) => {
+		if (!isAuthenticated) {
+			alert(t.login_to_comment);
+			return;
+		}
+		setReplyTo({ id: commentRootId, name: authorName });
+		setTimeout(() => {
+			commentInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+			commentInputRef.current?.focus();
+		}, 60);
+	};
+
+	const handleShareLokasi = async (lokasi: Lokasi) => {
+		if (typeof window === "undefined") return;
+		const url = `${window.location.origin}${window.location.pathname}?lokasi=${lokasi.id}`;
+		if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+			try {
+				await navigator.share({
+					title: lokasi.nama,
+					text: `${lokasi.nama} - Jelajah Sinjai`,
+					url,
+				});
+				return;
+			} catch (err: any) {
+				if (err?.name === "AbortError") return;
+			}
+		}
+		const copied = await copyTextSafe(url);
+		if (copied) {
+			alert(t.copied);
+		} else {
+			window.prompt("Salin tautan lokasi ini:", url);
+		}
+	};
 
 	// Infinite Query for Browse Tab
 	const {
@@ -343,10 +417,12 @@ export default function Home() {
 	}, [hasNextPage, isFetchingNextPage, fetchNextPage]);
 
 	const { data: detailLokasi, isLoading: isLoadingDetail } = useQuery({
-		queryKey: ["lokasiDetail", viewingLokasi?.id],
+		queryKey: ["lokasiDetail", viewingLokasi?.id, user?.jwt ? "auth" : "anon"],
 		queryFn: async () => {
 			if (!viewingLokasi?.id) return null;
-			const res = await fetch(API_ENDPOINTS.LOKASI_DETAIL(viewingLokasi.id));
+			const res = await fetch(API_ENDPOINTS.LOKASI_DETAIL(viewingLokasi.id), {
+				headers: user?.jwt ? { Authorization: `Bearer ${user.jwt}` } : undefined,
+			});
 			if (!res.ok) return null;
 			const data = await res.json();
 			console.log("Detail Lokasi Fetched:", data);
@@ -386,11 +462,8 @@ export default function Home() {
 		formData.append("foto", file);
 
 		try {
-			const res = await fetch(API_ENDPOINTS.UPLOAD, {
+			const res = await authFetch(API_ENDPOINTS.UPLOAD, {
 				method: "POST",
-				headers: {
-					Authorization: `Bearer ${user.jwt}`,
-				},
 				body: formData,
 			});
 			const data = await res.json();
@@ -453,6 +526,22 @@ export default function Home() {
 		},
 	});
 
+	// Open ?lokasi=<id> deep-link if present
+	useEffect(() => {
+		if (deepLinkHandledRef.current || !lokasiData || lokasiData.length === 0) return;
+		if (typeof window === "undefined") return;
+		const idParam = new URLSearchParams(window.location.search).get("lokasi");
+		if (!idParam) return;
+		deepLinkHandledRef.current = true;
+		const parsedId = Number.parseInt(idParam, 10);
+		if (!Number.isInteger(parsedId) || parsedId <= 0) return;
+		const matched = lokasiData.find((l) => l.id === parsedId);
+		if (matched) {
+			setViewingLokasi(matched);
+			setActiveTab("browse");
+		}
+	}, [lokasiData]);
+
 	// DEBUG STATUS
 	useEffect(() => {
 		console.log(`[DEBUG] isAdmin: ${isAdmin}, Locations Count: ${lokasiData?.length || 0}`);
@@ -466,25 +555,24 @@ export default function Home() {
 				if (!result.valid) throw new Error(result.reason);
 			}
 
-			const response = await fetch(API_ENDPOINTS.CHECKIN, {
+			const response = await authFetch(API_ENDPOINTS.CHECKIN, {
 				method: "POST",
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				},
 				body: JSON.stringify(payload),
 			});
-			if (!response.ok) throw new Error(t.checkin_error);
+			if (!response.ok) throw new Error(await readApiError(response, t.checkin_error));
 			return response.json();
 		},
-		onSuccess: (_, variables) => {
+		onSuccess: () => {
 			alert(`✅ ${t.checkin_success}`);
 			queryClient.invalidateQueries({ queryKey: ["history"] });
-			queryClient.invalidateQueries({ queryKey: ["lokasiDetail", variables.lokasiId] });
+			queryClient.invalidateQueries({ queryKey: ["lokasiDetail"] });
 			setActiveTab("history");
 		},
-		onError: (error) => {
-			alert(`${t.checkin_error}: ${error.message}`);
+		onError: (error: any) => {
+			alert(`${t.checkin_error}: ${error?.message || ""}`);
 			console.error("Check-In Error:", error);
 		}
 	});
@@ -537,21 +625,21 @@ export default function Home() {
 
 	const notificationMutation = useMutation({
 		mutationFn: async (payload: { title: string, message: string, type: string }) => {
-			const res = await fetch(API_ENDPOINTS.NOTIFICATIONS, {
+			const res = await authFetch(API_ENDPOINTS.NOTIFICATIONS, {
 				method: "POST",
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				},
 				body: JSON.stringify(payload),
 			});
-			if (!res.ok) throw new Error("Failed to send notification");
+			if (!res.ok) throw new Error(await readApiError(res, "Failed to send notification"));
 			return res.json();
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["notifications"] });
 			alert(t.transaksi_berhasil);
-		}
+		},
+		onError: (err: any) => alert(err?.message || "Failed to send notification")
 	});
 
 	const [notifForm, setNotifForm] = useState({ title: "", message: "", type: "info" });
@@ -567,9 +655,7 @@ export default function Home() {
 			console.log("[DEBUG] Fetching activity for:", addressParam);
 			let url = API_ENDPOINTS.USER_ACTIVITY(addressParam);
 			if (historyDate) url += `?date=${historyDate}`;
-			const res = await fetch(url, {
-				headers: { "Authorization": `Bearer ${user?.jwt}` }
-			});
+			const res = await authFetch(url);
 			if (!res.ok) {
 				console.error("[DEBUG] Activity fetch failed:", res.status);
 				return [];
@@ -584,22 +670,21 @@ export default function Home() {
 
 	const adminSearchMutation = useMutation({
 		mutationFn: async (email: string) => {
-			const res = await fetch(API_ENDPOINTS.ADMIN_USER_ACTIVITY(email), {
-				headers: { "Authorization": `Bearer ${user?.jwt}` }
-			});
-			if (!res.ok) throw new Error("User not found or access denied");
+			const res = await authFetch(API_ENDPOINTS.ADMIN_USER_ACTIVITY(email));
+			if (!res.ok) throw new Error(await readApiError(res, "User not found or access denied"));
 			return res.json();
 		}
 	});
 
 	const logoutMutation = useMutation({
 		mutationFn: async () => {
-			await fetch(API_ENDPOINTS.LOGOUT, {
-				method: "POST",
-				headers: { "Authorization": `Bearer ${user?.jwt}` }
-			});
+			try {
+				await authFetch(API_ENDPOINTS.LOGOUT, { method: "POST" });
+			} catch {
+				// Tetap logout lokal meski backend unreachable
+			}
 		},
-		onSuccess: () => {
+		onSettled: () => {
 			logout();
 		}
 	});
@@ -649,7 +734,13 @@ export default function Home() {
 			case "home":
 				return (
 					<div className="animate-in fade-in duration-500 w-full h-[calc(100vh-64px)] absolute top-[64px] left-0 right-0 bottom-0 z-0">
-						<DynamicMap onCheckIn={(id, lat, lng) => handleCheckIn(id, lat, lng)} />
+						<DynamicMap
+							onCheckIn={(id, lat, lng) => handleCheckIn(id, lat, lng)}
+							onViewDetail={(lok) => {
+								setViewingLokasi(lok);
+								setActiveTab("browse");
+							}}
+						/>
 					</div>
 				);
 			case "aduan":
@@ -1000,10 +1091,24 @@ export default function Home() {
 											case "browse":
 												if (viewingLokasi) {
 												
-																									// Debug log to check data integrity
-																									console.log("Viewing Lokasi Data:", viewingLokasi);
 																									const displayPhoto = viewingLokasi.foto || (viewingLokasi as any).fotoUtama;
-																									const isOwner = detailLokasi?.owner?.suiAddress === user?.suiAddress;
+																									const isOwner = Boolean(
+																										isAuthenticated &&
+																										(detailLokasi?.isOwner ||
+																											(user?.suiAddress &&
+																												detailLokasi?.owner?.suiAddress &&
+																												detailLokasi.owner.suiAddress.toLowerCase() === user.suiAddress.toLowerCase()))
+																									);
+																									const isLocationLiked = Boolean(
+																										isAuthenticated &&
+																										(detailLokasi?.isLikedByMe ||
+																											(user?.suiAddress &&
+																												detailLokasi?.likes?.some(
+																													(l: any) =>
+																														l.user?.suiAddress &&
+																														l.user.suiAddress.toLowerCase() === user.suiAddress.toLowerCase()
+																												)))
+																									);
 
 																									return (
 																										<div className="space-y-6 pb-32 animate-in fade-in duration-300">
@@ -1095,16 +1200,23 @@ export default function Home() {
 																										</div>
 
 																										{!detailLokasi?.owner && isAuthenticated && (
-																											<button 
-																												onClick={() => {
-																													if(confirm(`${t.claim_confirm.replace('{name}', viewingLokasi.nama)}`)) {
-																														claimMutation.mutate(viewingLokasi.id);
-																													}
-																												}}
-																												className="w-full mb-6 bg-slate-100 text-slate-700 text-xs font-bold py-3 rounded-xl border border-dashed border-slate-300 hover:bg-slate-200 transition-all flex items-center justify-center gap-2"
-																											>
-																												<ShieldAlert size={16} className="text-orange-500" /> {t.claim_ownership}
-																											</button>
+																											detailLokasi?.myClaimStatus === "pending" ? (
+																												<div className="w-full mb-6 bg-amber-50 text-amber-800 text-xs font-bold py-3 px-4 rounded-xl border border-amber-200 flex items-center justify-center gap-2">
+																													<Clock size={16} /> {t.klaim_sedang_diproses}
+																												</div>
+																											) : (
+																												<button 
+																													disabled={claimMutation.isPending}
+																													onClick={() => {
+																														if(confirm(`${t.claim_confirm.replace('{name}', viewingLokasi.nama)}`)) {
+																															claimMutation.mutate(viewingLokasi.id);
+																														}
+																													}}
+																													className="w-full mb-6 bg-slate-100 text-slate-700 text-xs font-bold py-3 rounded-xl border border-dashed border-slate-300 hover:bg-slate-200 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
+																												>
+																													{claimMutation.isPending ? <Loader2 size={16} className="animate-spin" /> : <ShieldAlert size={16} className="text-orange-500" />} {t.claim_ownership}
+																												</button>
+																											)
 																										)}
 
 																										{isOwner && (
@@ -1135,13 +1247,20 @@ export default function Home() {
 																																																													{/* Social Interaction Bar */}
 																																			<div className="flex items-center gap-6 py-4 border-y border-gray-50 mb-6">
 																																				<button 
-																																					onClick={() => likeMutation.mutate({ id: viewingLokasi.id, type: 'lokasi' })}
+																																					disabled={likeMutation.isPending}
+																																					onClick={() => {
+																																						if (!isAuthenticated) {
+																																							alert(t.login_first);
+																																							return;
+																																						}
+																																						likeMutation.mutate({ id: viewingLokasi.id, type: 'lokasi' });
+																																					}}
 																																					className={`flex items-center gap-1.5 text-sm font-bold transition-all ${
-																																						detailLokasi?.likes?.some((l: any) => l.user?.suiAddress === user?.suiAddress)
+																																						isLocationLiked
 																																							? "text-red-500 scale-110" : "text-gray-400 hover:text-red-500"
 																																					}`}
 																																				>
-																																					<Heart size={20} fill={detailLokasi?.likes?.some((l: any) => l.user?.suiAddress === user?.suiAddress) ? "currentColor" : "none"} />
+																																					<Heart size={20} fill={isLocationLiked ? "currentColor" : "none"} />
 																																					<span>{detailLokasi?._count?.likes || 0}</span>
 																																				</button>
 																																																								<div className="flex items-center gap-1.5 text-sm font-bold text-gray-400">
@@ -1149,10 +1268,7 @@ export default function Home() {
 																																																									<span>{detailLokasi?._count?.comments || 0}</span>
 																																																								</div>
 																																																								<button 
-																																																									onClick={() => {
-																																																										navigator.clipboard.writeText(window.location.href);
-																																																										alert(t.copied);
-																																																									}}
+																																																									onClick={() => handleShareLokasi(viewingLokasi)}
 																																																									className="flex items-center gap-1.5 text-sm font-bold text-gray-400 hover:text-blue-600 transition-all"
 																																																									>
 																																																									<Share2 size={20} />
@@ -1178,8 +1294,9 @@ export default function Home() {
 																																																										)}
 																																																										<div className="flex gap-2">
 																																																											<input 
+																																																												ref={commentInputRef}
 																																																												type="text"
-																																																												placeholder={replyTo ? t.write_comment : t.write_comment}
+																																																												placeholder={replyTo ? `${t.replying_to} @${replyTo.name}...` : t.write_comment}
 																																																												className="flex-1 bg-gray-50 border-none rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
 																																																												value={commentText}
 																																																												onChange={(e) => setCommentText(e.target.value)}
@@ -1190,12 +1307,17 @@ export default function Home() {
 																																																												onClick={() => commentMutation.mutate({ id: viewingLokasi.id, text: commentText, parentId: replyTo?.id })}
 																																																												className="bg-blue-600 text-white p-3 rounded-xl disabled:bg-gray-300 shadow-lg shadow-blue-100"
 																																																											>
-																																																												<Send size={18} />
+																																																												{commentMutation.isPending ? <Loader2 size={18} className="animate-spin" /> : <Send size={18} />}
 																																																											</button>
 																																																										</div>
 																																																									</div>
 																																																								) : (
-																																																									<p className="text-[10px] text-gray-400 bg-gray-50 p-3 rounded-xl border border-dashed text-center">{t.login_to_comment}</p>
+																																																									<button
+																																																										onClick={() => login()}
+																																																										className="w-full text-[11px] font-semibold text-blue-600 bg-gray-50 hover:bg-blue-50 p-3 rounded-xl border border-dashed text-center transition-colors"
+																																																									>
+																																																										{t.login_to_comment}
+																																																									</button>
 																																																								)}
 																																				
 																																																								{/* Comments List */}
@@ -1221,11 +1343,8 @@ export default function Home() {
 																																																													</div>
 																																																													<p className="text-xs text-gray-600 leading-snug">{cm.text}</p>
 																																																													<button 
-																																																														onClick={() => {
-																																																															setReplyTo({ id: cm.id, name: cm.user?.nama || "Traveler" });
-																																																															window.scrollTo({ top: 0, behavior: 'smooth' }); // Scroll to top input
-																																																														}}
-																																																														className="text-[10px] text-blue-600 font-bold mt-2 hover:underline"
+																																																														onClick={() => handleSelectReply(cm.id, cm.user?.nama || "Traveler")}
+																																																														className="self-start text-[10px] text-blue-600 font-bold mt-2 hover:underline"
 																																																													>
 																																																														{t.balas}
 																																																													</button>
@@ -1250,6 +1369,12 @@ export default function Home() {
 																																													)}
 																																												</div>
 																																												<p className="text-[11px] text-gray-500">{reply.text}</p>
+																																												<button
+																																													onClick={() => handleSelectReply(cm.id, reply.user?.nama || "Traveler")}
+																																													className="text-[10px] text-blue-600 font-bold mt-1.5 hover:underline"
+																																												>
+																																													{t.balas}
+																																												</button>
 																																											</div>
 																																										))}
 																																									</div>
@@ -1289,19 +1414,36 @@ export default function Home() {
 																																																			<div className="flex-1 min-w-0">
 																																																				<div className="flex items-center justify-between">
 																																																					<span className="text-xs font-bold text-gray-800 truncate">{ci.user?.nama || "Traveler"}</span>
-																																																					<button 
-																																																						onClick={(e) => {
-																																																							e.stopPropagation();
-																																																							likeMutation.mutate({ id: ci.id, type: 'checkin' });
-																																																						}}
-																																																						className={`flex items-center gap-0.5 text-[10px] font-bold ${
-																																																							ci.likes?.some((l: any) => l.user?.suiAddress === user?.suiAddress)
-																																																								? "text-red-500" : "text-gray-400"
-																																																						}`}
-																																																					>
-																																																						<Heart size={12} fill={ci.likes?.some((l: any) => l.user?.suiAddress === user?.suiAddress) ? "currentColor" : "none"} />
-																																																						{ci._count?.likes || 0}
-																																																					</button>
+																																																					{(() => {
+																																																						const isCheckinLiked = Boolean(
+																																																							isAuthenticated &&
+																																																							(ci.isLikedByMe ||
+																																																								(user?.suiAddress &&
+																																																									ci.likes?.some(
+																																																										(l: any) =>
+																																																											l.user?.suiAddress &&
+																																																											l.user.suiAddress.toLowerCase() === user.suiAddress.toLowerCase()
+																																																									)))
+																																																						);
+																																																						return (
+																																																							<button
+																																																								onClick={(e) => {
+																																																									e.stopPropagation();
+																																																									if (!isAuthenticated) {
+																																																										alert(t.login_first);
+																																																										return;
+																																																									}
+																																																									likeMutation.mutate({ id: ci.id, type: 'checkin' });
+																																																								}}
+																																																								className={`flex items-center gap-0.5 text-[10px] font-bold ${
+																																																									isCheckinLiked ? "text-red-500" : "text-gray-400 hover:text-red-500"
+																																																								}`}
+																																																							>
+																																																								<Heart size={12} fill={isCheckinLiked ? "currentColor" : "none"} />
+																																																								{ci._count?.likes || 0}
+																																																							</button>
+																																																						);
+																																																					})()}
 																																																				</div>
 																																																				<span className="text-[9px] text-gray-400">
 																																																					{new Date(ci.waktu).toLocaleDateString('id-ID', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}

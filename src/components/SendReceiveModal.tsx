@@ -22,7 +22,7 @@ type AssetType = "sui" | "token" | "nft";
 
 export default function SendReceiveModal({ isOpen, onClose, mode }: SendReceiveModalProps) {
 	const { t, lang } = useLanguage();
-	const { user, walletKeypair } = useGoogleUser();
+	const { user, walletKeypair, authFetch } = useGoogleUser();
 	const queryClient = useQueryClient();
 	const [activeTab, setActiveTab] = useState<"send" | "receive">(mode);
 	const [assetType, setAssetType] = useState<AssetType>("sui");
@@ -35,11 +35,26 @@ export default function SendReceiveModal({ isOpen, onClose, mode }: SendReceiveM
 
 	if (!isOpen) return null;
 
-	const copyAddress = () => {
-		if (user?.suiAddress) {
-			navigator.clipboard.writeText(user.suiAddress);
+	const copyAddress = async () => {
+		if (!user?.suiAddress) return;
+		try {
+			if (navigator.clipboard?.writeText) {
+				await navigator.clipboard.writeText(user.suiAddress);
+			} else {
+				const el = document.createElement("textarea");
+				el.value = user.suiAddress;
+				el.setAttribute("readonly", "");
+				el.style.position = "fixed";
+				el.style.opacity = "0";
+				document.body.appendChild(el);
+				el.select();
+				document.execCommand("copy");
+				document.body.removeChild(el);
+			}
 			setCopied(true);
 			setTimeout(() => setCopied(false), 2000);
+		} catch (err) {
+			console.error("Copy address failed:", err);
 		}
 	};
 
@@ -69,11 +84,10 @@ export default function SendReceiveModal({ isOpen, onClose, mode }: SendReceiveM
 			// Backend akan mengambil asset dari senderAddress dan gas dari admin wallet
 			console.log("Meminta Backend untuk build & sponsor transaksi...");
 			
-			const sponsorRes = await fetch(API_ENDPOINTS.SPONSOR, {
+			const sponsorRes = await authFetch(API_ENDPOINTS.SPONSOR, {
 				method: "POST",
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user.jwt}`
 				},
 				body: JSON.stringify({
 					senderAddress: user.suiAddress,
@@ -120,11 +134,10 @@ export default function SendReceiveModal({ isOpen, onClose, mode }: SendReceiveM
 
 			// 6. Record to backend for history
 			try {
-				await fetch(API_ENDPOINTS.TX_RECORD, {
+				await authFetch(API_ENDPOINTS.TX_RECORD, {
 					method: "POST",
-					headers: { 
+					headers: {
 						"Content-Type": "application/json",
-						"Authorization": `Bearer ${user.jwt}`
 					},
 					body: JSON.stringify({
 						digest: txDigest,

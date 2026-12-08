@@ -65,9 +65,10 @@ const getCategoryIcon = (kategori: string) => {
 
 interface MapProps {
 	onCheckIn: (lokasiId: number, lat: number, lng: number) => void;
+	onViewDetail?: (lokasi: Lokasi) => void;
 }
 
-export default function Map({ onCheckIn }: MapProps) {
+export default function Map({ onCheckIn, onViewDetail }: MapProps) {
 	const { t } = useLanguage();
 	const center: [number, number] = [-5.2255, 120.2647];
 	const zoom = 12;
@@ -182,12 +183,22 @@ export default function Map({ onCheckIn }: MapProps) {
 										{lokasi.kategori}
 									</span>
 									<p className="text-sm text-gray-600 mb-4">{lokasi.deskripsi}</p>
-									<button
-										onClick={() => onCheckIn(lokasi.id, lokasi.latitude, lokasi.longitude)}
-										className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded transition-colors"
-									>
-										{t.checkin}
-									</button>
+									<div className="flex gap-2">
+										{onViewDetail && (
+											<button
+												onClick={() => onViewDetail(lokasi)}
+												className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold py-2 px-3 rounded text-xs transition-colors"
+											>
+												Detail
+											</button>
+										)}
+										<button
+											onClick={() => onCheckIn(lokasi.id, lokasi.latitude, lokasi.longitude)}
+											className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-3 rounded text-xs transition-colors"
+										>
+											{t.checkin}
+										</button>
+									</div>
 								</div>
 							</Popup>
 						</Marker>

@@ -23,7 +23,7 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 	const { t, lang } = useLanguage();
 	const queryClient = useQueryClient();
 	const { isAdmin } = useAdmin();
-	const { user } = useGoogleUser();
+	const { user, authFetch } = useGoogleUser();
 	const { data: categories, isLoading: isCategoriesLoading } = useCategories();
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -151,16 +151,18 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 				...(isEdit ? {} : { isVerified: isAdmin, suiAddress: user?.suiAddress || "" })
 			};
 
-			const response = await fetch(url, {
+			const response = await authFetch(url, {
 				method: method,
-				headers: { 
+				headers: {
 					"Content-Type": "application/json",
-					"Authorization": `Bearer ${user?.jwt}`
 				},
 				body: JSON.stringify(payload),
 			});
 
-			if (!response.ok) throw new Error(`${t.error_save}: ${response.status}`);
+			if (!response.ok) {
+				const errJson = await response.json().catch(() => null);
+				throw new Error(errJson?.error || `${t.error_save}: ${response.status}`);
+			}
 			return response.json();
 		},
 		onSuccess: () => {
@@ -200,11 +202,8 @@ export default function AddLocationModal({ isOpen, onClose, initialData }: AddLo
 		uploadData.append("foto", file);
 
 		try {
-			const res = await fetch(API_ENDPOINTS.UPLOAD, {
+			const res = await authFetch(API_ENDPOINTS.UPLOAD, {
 				method: "POST",
-				headers: {
-					Authorization: `Bearer ${user.jwt}`,
-				},
 				body: uploadData,
 			});
 			const data = await res.json();

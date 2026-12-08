@@ -111,7 +111,7 @@ function formatAvgHours(hours: number | null | undefined, lang: string = "id"): 
 
 export default function AduanSection() {
 	const { t, lang } = useLanguage();
-	const { user, isAuthenticated, login } = useGoogleUser();
+	const { user, isAuthenticated, login, authFetch } = useGoogleUser();
 	const { isAdmin } = useAdmin();
 	const queryClient = useQueryClient();
 
@@ -233,11 +233,10 @@ export default function AduanSection() {
 			const check = validateContent(isi);
 			if (!check.valid) throw new Error(check.reason);
 
-			const res = await fetch(API_ENDPOINTS.ADUAN, {
+			const res = await authFetch(API_ENDPOINTS.ADUAN, {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					Authorization: `Bearer ${user.jwt}`,
 				},
 				body: JSON.stringify({
 					kategori,
@@ -272,11 +271,10 @@ export default function AduanSection() {
 			const check = validateContent(text);
 			if (!check.valid) throw new Error(check.reason);
 
-			const res = await fetch(API_ENDPOINTS.ADUAN_COMMENT(aduanId), {
+			const res = await authFetch(API_ENDPOINTS.ADUAN_COMMENT(aduanId), {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					Authorization: `Bearer ${user.jwt}`,
 				},
 				body: JSON.stringify({ text: text.trim() }),
 			});
@@ -307,11 +305,10 @@ export default function AduanSection() {
 				if (!opdCheck.valid) throw new Error(opdCheck.reason);
 			}
 
-			const res = await fetch(API_ENDPOINTS.ADUAN_STATUS(editingAduan.id), {
+			const res = await authFetch(API_ENDPOINTS.ADUAN_STATUS(editingAduan.id), {
 				method: "PATCH",
 				headers: {
 					"Content-Type": "application/json",
-					Authorization: `Bearer ${user.jwt}`,
 				},
 				body: JSON.stringify({
 					status: followUpStatus,
@@ -348,11 +345,10 @@ export default function AduanSection() {
 				type === "aduan"
 					? API_ENDPOINTS.ADUAN_HIDE(id)
 					: API_ENDPOINTS.ADUAN_COMMENT_HIDE(id);
-			const res = await fetch(url, {
+			const res = await authFetch(url, {
 				method: "PATCH",
 				headers: {
 					"Content-Type": "application/json",
-					Authorization: `Bearer ${user.jwt}`,
 				},
 				body: JSON.stringify({ isHidden: true }),
 			});
@@ -374,11 +370,10 @@ export default function AduanSection() {
 			if (!user?.jwt) throw new Error("Unauthorized");
 			const check = validateContent(nama);
 			if (!check.valid) throw new Error(check.reason);
-			const res = await fetch(API_ENDPOINTS.OPD, {
+			const res = await authFetch(API_ENDPOINTS.OPD, {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					Authorization: `Bearer ${user.jwt}`,
 				},
 				body: JSON.stringify({ nama: nama.trim() }),
 			});
@@ -398,11 +393,10 @@ export default function AduanSection() {
 			if (!user?.jwt) throw new Error("Unauthorized");
 			const check = validateContent(nama);
 			if (!check.valid) throw new Error(check.reason);
-			const res = await fetch(API_ENDPOINTS.OPD_DETAIL(id), {
+			const res = await authFetch(API_ENDPOINTS.OPD_DETAIL(id), {
 				method: "PATCH",
 				headers: {
 					"Content-Type": "application/json",
-					Authorization: `Bearer ${user.jwt}`,
 				},
 				body: JSON.stringify({ nama: nama.trim() }),
 			});
@@ -421,11 +415,8 @@ export default function AduanSection() {
 	const deleteOpdMutation = useMutation({
 		mutationFn: async (id: number) => {
 			if (!user?.jwt) throw new Error("Unauthorized");
-			const res = await fetch(API_ENDPOINTS.OPD_DETAIL(id), {
+			const res = await authFetch(API_ENDPOINTS.OPD_DETAIL(id), {
 				method: "DELETE",
-				headers: {
-					Authorization: `Bearer ${user.jwt}`,
-				},
 			});
 			const data = await res.json();
 			if (!res.ok) throw new Error(data.error || t.gagal_admin_aksi);
@@ -463,11 +454,8 @@ export default function AduanSection() {
 		uploadData.append("foto", file);
 
 		try {
-			const res = await fetch(API_ENDPOINTS.UPLOAD, {
+			const res = await authFetch(API_ENDPOINTS.UPLOAD, {
 				method: "POST",
-				headers: {
-					Authorization: `Bearer ${user.jwt}`,
-				},
 				body: uploadData,
 			});
 			const data = await res.json();

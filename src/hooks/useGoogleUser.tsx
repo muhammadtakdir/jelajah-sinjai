@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect, createContext, useContext, ReactNode } from "react";
+import { useState, useEffect, useRef, createContext, useContext, ReactNode } from "react";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
+import { jwtDecode } from "jwt-decode";
 import {
 	Web3Auth,
 	WEB3AUTH_NETWORK,
@@ -26,6 +27,8 @@ interface GoogleAuthContextType {
 	walletKeypair?: Ed25519Keypair;
 	login: () => Promise<void>;
 	logout: () => void;
+	getFreshJwt: (forceRefresh?: boolean) => Promise<string>;
+	authFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 	isAuthenticated: boolean;
 	isInitializing: boolean;
 }
@@ -40,11 +43,29 @@ const hexToUint8Array = (hex: string) => {
 	return new Uint8Array(match.map((byte) => parseInt(byte, 16)));
 };
 
+function isJwtNearExpiry(token?: string | null): boolean {
+	if (!token) return true;
+	try {
+		const decoded = jwtDecode<{ exp?: number }>(token);
+		if (!decoded?.exp) return false;
+		return decoded.exp * 1000 - Date.now() <= 60_000;
+	} catch {
+		return true;
+	}
+}
+
 export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 	const [user, setUser] = useState<GoogleUser | null>(null);
 	const [walletKeypair, setWalletKeypair] = useState<Ed25519Keypair | undefined>(undefined);
 	const [web3auth, setWeb3auth] = useState<Web3Auth | null>(null);
 	const [isInitializing, setIsInitializing] = useState(true);
+
+	const web3authRef = useRef<Web3Auth | null>(null);
+	const userRef = useRef<GoogleUser | null>(null);
+
+	useEffect(() => {
+		userRef.current = user;
+	}, [user]);
 
 	// Initialize Web3Auth on mount
 	useEffect(() => {
@@ -80,6 +101,7 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 				});
 
 				await w3a.init();
+				web3authRef.current = w3a;
 				setWeb3auth(w3a);
 
 				if (w3a.connected && w3a.connection?.ethereumProvider) {
@@ -93,6 +115,88 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 		};
 		init();
 	}, []);
+
+	const syncUserWithBackend = async (jwt: string, suiAddress: string) => {
+		if (!jwt) return null;
+		try {
+			const res = await fetch(API_ENDPOINTS.USER_REGISTER, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"Authorization": `Bearer ${jwt}`
+				},
+				body: JSON.stringify({ suiAddress })
+			});
+			if (res.ok) {
+				return await res.json();
+			}
+		} catch (err) {
+			console.error("[USER] Failed to sync user to backend:", err);
+		}
+		return null;
+	};
+
+	const getFreshJwt = async (forceRefresh = false): Promise<string> => {
+		const currentUser = userRef.current;
+		const currentToken = currentUser?.jwt || "";
+		if (!forceRefresh && currentToken && !isJwtNearExpiry(currentToken)) {
+			return currentToken;
+		}
+
+		const w3a = web3authRef.current;
+		if (w3a && w3a.connected) {
+			try {
+				let freshToken = "";
+				try {
+					const authData = await w3a.getAuthTokenInfo();
+					freshToken = authData?.idToken || "";
+				} catch {
+					// fallback ke getUserInfo
+				}
+				if (!freshToken) {
+					const ui = await w3a.getUserInfo().catch(() => null);
+					freshToken = ui?.idToken || "";
+				}
+				if (freshToken) {
+					if (userRef.current) {
+						const updated = { ...userRef.current, jwt: freshToken };
+						userRef.current = updated;
+						setUser((prev) => (prev ? { ...prev, jwt: freshToken } : prev));
+					}
+					return freshToken;
+				}
+			} catch (err) {
+				console.error("[AUTH] Failed to refresh JWT:", err);
+			}
+		}
+
+		return currentToken;
+	};
+
+	const authFetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+		const token = await getFreshJwt(false);
+		if (!token) {
+			throw new Error("Silakan login terlebih dahulu.");
+		}
+
+		const buildInit = (bearer: string): RequestInit => {
+			const headers = new Headers(init.headers || {});
+			headers.set("Authorization", `Bearer ${bearer}`);
+			return { ...init, headers };
+		};
+
+		let res = await fetch(input, buildInit(token));
+		if (res.status === 401 || res.status === 403) {
+			const refreshed = await getFreshJwt(true);
+			if (refreshed && refreshed !== token) {
+				if (userRef.current?.suiAddress) {
+					syncUserWithBackend(refreshed, userRef.current.suiAddress).catch(() => {});
+				}
+				res = await fetch(input, buildInit(refreshed));
+			}
+		}
+		return res;
+	};
 
 	const handleConnectedProvider = async (w3a: Web3Auth, activeConnection?: Connection | null) => {
 		const provider = activeConnection?.ethereumProvider ?? w3a.connection?.ethereumProvider;
@@ -108,7 +212,7 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 		setWalletKeypair(kp);
 
 		const userInfo = await w3a.getUserInfo();
-		const authData = await w3a.getAuthTokenInfo();
+		const authData = await w3a.getAuthTokenInfo().catch(() => null);
 		const idToken = authData?.idToken || userInfo.idToken || "";
 		const suiAddr = kp.toSuiAddress();
 		const userSub = userInfo.userId || userInfo.email || "";
@@ -126,52 +230,43 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 			jwt: idToken,
 		};
 
-		const syncedUser = await syncUserWithBackend(idToken, suiAddr);
+		let syncedUser = await syncUserWithBackend(idToken, suiAddr);
+		if (!syncedUser) {
+			const retryToken = await w3a.getAuthTokenInfo().then((d) => d?.idToken).catch(() => "");
+			if (retryToken && retryToken !== idToken) {
+				newUser.jwt = retryToken;
+				syncedUser = await syncUserWithBackend(retryToken, suiAddr);
+			}
+		}
 		if (syncedUser && syncedUser.passportObjectId) {
 			newUser.passportObjectId = syncedUser.passportObjectId;
 		}
 
+		userRef.current = newUser;
 		setUser(newUser);
 		return kp;
 	};
 
-	const syncUserWithBackend = async (jwt: string, suiAddress: string) => {
-		if (!jwt) return null;
-		try {
-			const res = await fetch(API_ENDPOINTS.USER_REGISTER, {
-				method: "POST",
-				headers: { 
-					"Content-Type": "application/json",
-					"Authorization": `Bearer ${jwt}`
-				},
-				body: JSON.stringify({ suiAddress })
-			});
-			if (res.ok) {
-				return await res.json();
-			}
-		} catch (err) {
-			console.error("[USER] Failed to sync user to backend:", err);
-		}
-		return null;
-	};
-
 	const login = async () => {
-		if (!web3auth) return;
+		const activeW3a = web3auth || web3authRef.current;
+		if (!activeW3a) return;
 		try {
-			const connection = await web3auth.connect();
-			if (!connection?.ethereumProvider && !web3auth.connection?.ethereumProvider) {
+			const connection = await activeW3a.connect();
+			if (!connection?.ethereumProvider && !activeW3a.connection?.ethereumProvider) {
 				throw new Error("Login failed");
 			}
-			await handleConnectedProvider(web3auth, connection);
+			await handleConnectedProvider(activeW3a, connection);
 		} catch (error) {
 			console.error("Login error:", error);
 		}
 	};
 
 	const logout = async () => {
-		if (web3auth && web3auth.connected) {
-			await web3auth.logout();
+		const activeW3a = web3auth || web3authRef.current;
+		if (activeW3a && activeW3a.connected) {
+			await activeW3a.logout();
 		}
+		userRef.current = null;
 		setUser(null);
 		setWalletKeypair(undefined);
 	};
@@ -183,6 +278,8 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
 				walletKeypair,
 				login,
 				logout,
+				getFreshJwt,
+				authFetch,
 				isAuthenticated: !!user,
 				isInitializing
 			}}

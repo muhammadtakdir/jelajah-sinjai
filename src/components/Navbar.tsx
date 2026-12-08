@@ -44,10 +44,26 @@ export default function Navbar({ onLogout }: NavbarProps) {
 		}
 	};
 
-	const copyToClipboard = (text: string) => {
-		navigator.clipboard.writeText(text);
-		setCopied(true);
-		setTimeout(() => setCopied(false), 2000);
+	const copyToClipboard = async (text: string) => {
+		try {
+			if (navigator.clipboard?.writeText) {
+				await navigator.clipboard.writeText(text);
+			} else {
+				const el = document.createElement("textarea");
+				el.value = text;
+				el.setAttribute("readonly", "");
+				el.style.position = "fixed";
+				el.style.opacity = "0";
+				document.body.appendChild(el);
+				el.select();
+				document.execCommand("copy");
+				document.body.removeChild(el);
+			}
+			setCopied(true);
+			setTimeout(() => setCopied(false), 2000);
+		} catch (err) {
+			console.error("Copy failed:", err);
+		}
 	};
 
 	if (!mounted) return null;
